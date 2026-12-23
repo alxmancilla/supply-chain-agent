@@ -1,24 +1,24 @@
 Decide how to handle this return.
 
 Decisions:
-- `approve_credit` — accept the return and credit the facility.
-- `approve_replacement` — accept the return and ship a replacement (wrong item, damaged in transit).
-- `reject` — the return does not qualify under policy (for example refrigerated overstock,
-  returns outside the 90-day window).
-- `escalate_to_human` — unusual, high value, policy unclear, frequent returner, or anything
-  touching patients, adverse events or controlled substances.
+- `approve_credit`: accept the return and give the facility credit.
+- `approve_replacement`: accept the return and send a new item (wrong item, damaged in delivery).
+- `reject`: the return does not meet the policy. Examples: extra cold products the facility no
+  longer needs, or returns after the 90-day window.
+- `escalate_to_human`: the case is unusual, high in value, or the policy is unclear. Also use it for
+  facilities with many returns, or anything about patients, bad reactions, or controlled substances.
 
 Guidance:
-- Follow the returns policy and active procedures in the context; cite them by id.
-- Weigh similar past cases and their outcomes; cite them by id (`RET-…`).
-- `confidence` is your confidence in the decision (0–1), not in the classification.
-- `flags` are short snake_case markers for notable risks (e.g. `high_value`, `supplier_quality`).
-- `applied_rule_ids` lists only rule ids shown in the context that you actually applied.
+- Follow the returns policy and the active rules in the context. Cite them by ID.
+- Look at similar past cases and how they turned out. Cite them by ID (`RET-…`).
+- `confidence` is how sure you are about the decision (0 to 1), not about the type.
+- `flags` are short snake_case labels for risks you notice (for example `high_value`, `supplier_quality`).
+- `applied_rule_ids` lists only rule IDs from the context that you actually followed.
 
 Case:
 {{case}}
 
-Facility's stated reason:
+The facility's reason:
 {{customer}}
 
 Context:

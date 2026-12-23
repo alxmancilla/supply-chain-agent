@@ -1,171 +1,170 @@
-# Healthcare Distribution Agents — LangGraph + MongoDB Atlas
+# Healthcare Distribution Agents (LangGraph + MongoDB Atlas)
 
-Three production-style agents for a healthcare distributor. They share **one MongoDB Atlas cluster**,
-**one memory and rule lifecycle**, and **one human approvals inbox**.
+This project has three AI agents for a company that distributes medicines and medical supplies.
+All three agents use the same MongoDB Atlas database. They share memory, rules, and one list of
+items that need a person's approval.
 
-| Agent | Triggered by | What it does |
+| Agent | What starts it | What it does |
 |---|---|---|
-| **Resolution** (`agents/resolution`) | Planner chat | Resolves inbound shipment exceptions (late shipments, manufacturer allocations, cold-chain temperature holds) with expedites, carrier switches and inter-DC transfers. Also captures standing rules. |
-| **Reorder** (`agents/reorder`) | Change stream on `reorder_alerts` | Drafts purchase orders from eligible (FDA-registered where required) suppliers, enforces guardrails, auto-approves small high-confidence orders and asks procurement for the rest. |
-| **Returns** (`agents/returns`) | API / UI submission | Classifies, triages and routes returns and recalls: return to stock, quarantine, return to manufacturer, reverse-distributor destruction, or credit without return. Learns from outcome feedback. |
+| **Resolution** (`agents/resolution`) | A planner sends a chat message | Helps when a shipment is late, short, or too warm. It can suggest a faster carrier, a different carrier, or moving stock from another warehouse. It can also save a new rule that the planner gives it. |
+| **Reorder** (`agents/reorder`) | Stock falls too low (a new alert in the database) | Writes a purchase order. It picks a supplier that is allowed to sell the product. Small, clear orders are approved on their own. Other orders go to a person. |
+| **Returns** (`agents/returns`) | Someone submits a return | Decides what to do with returned or recalled items: put back on the shelf, hold for checks, send back to the maker, destroy, or give credit with no return. It learns from feedback. |
 
-**The loop closes through data:**
-- Return outcomes update **supplier scorecards**, which the Reorder agent reads when it picks a supplier.
-- Outcome feedback adjusts the **weights of the rules** that every agent retrieves.
+The agents help each other through the data:
 
-> This repository consolidates four earlier demos; see [Where things came from](#where-things-came-from)
+- When returns show that a supplier sends bad products, that supplier's score goes down. The
+  Reorder agent sees the lower score when it picks a supplier.
+- When a person says a decision was right or wrong, the rules behind that decision get more or
+  less weight. All agents use these weights.
+
+> This project joins four older projects into one. See [Where things came from](#where-things-came-from)
 > and [docs/CONSOLIDATION_PLAN.md](docs/CONSOLIDATION_PLAN.md).
 
-## Architecture
+## How it fits together
 
 ```
- Streamlit UI ──HTTP──▶ FastAPI service ◀── MCP server (stdio / streamable-http)
+ Streamlit UI ──HTTP──▶ FastAPI service ◀── MCP server
                         │   /resolution  /reorder  /returns  /approvals  /metrics
         ┌───────────────┼──────────────────────┐
         ▼               ▼                      ▼
- Resolution graph   Reorder graph ◀─ worker ◀─ change stream ◀─ simulator / Kafka bridge
+ Resolution agent   Reorder agent ◀─ worker ◀─ database change feed ◀─ simulator / Kafka
         │               │                      │
-        ▼               ▼                      ▼            LangGraph StateGraphs,
- ┌──────────────────────── MongoDB Atlas ────────────────┐  checkpoints in MongoDBSaver
- │ operational   products, suppliers (+ scorecards),     │
- │               inventory, consumption_history (TS),    │
- │               purchase_orders, shipments, returns     │
- │ carrier graph carriers, lanes, carrier_lanes          │
- │ knowledge     knowledge_corpus (autoEmbed + $search)  │
- │ memory        memories (semantic/episodic/short-term) │
- │ rules         procedures (proposed → active, weight)  │
- │ control       approvals, agent_runs, resource_locks,  │
- │               agent_state, dead_letters, checkpoints  │
+        ▼               ▼                      ▼            Each agent is a LangGraph graph.
+ ┌──────────────────────── MongoDB Atlas ────────────────┐  Its progress is saved in MongoDB.
+ │ business data  products, suppliers (+ scores),        │
+ │                stock, daily use, purchase orders,     │
+ │                shipments, returns                     │
+ │ carriers       carriers, routes, which carrier serves │
+ │                which route                            │
+ │ documents      policies, contracts, route guides      │
+ │ memory         facts, past events, recent decisions   │
+ │ rules          proposed → active, with a weight       │
+ │ control        approvals, run logs, locks, errors     │
  └───────────────────────────────────────────────────────┘
 ```
 
-### How a turn works
+### What happens on each request
 
-1. **Route.**
-   - Resolution classifies intent with regex rules first and only calls the LLM if none match.
-   - Reorder starts from the alert.
-   - Returns starts by classifying the return reason.
-2. **Gather context in parallel.**
-   - Sources: operational lookups, hybrid knowledge search, memories, active rules and the carrier graph.
-   - A failing source adds a marker to `degraded` instead of failing the turn.
-3. **Generate.** Prompt sections are trimmed to a token budget, and untrusted text is wrapped in delimiters.
-4. **Apply deterministic guardrails** on top of the LLM output:
-   - only cold-chain certified carriers for refrigerated product;
-   - FDA-registered suppliers where required;
-   - minimum order quantity and coverage gap;
-   - frequent-returner escalation;
-   - disposition fast paths that never need the LLM.
-5. **Ask for approval.**
-   - State-changing actions create an approval and pause the graph with `interrupt()`.
-   - `POST /approvals/{id}/decision` resumes the right agent thread from its MongoDB checkpoint.
-6. **Execute and remember.**
-   - Side effects run once: multi-document transactions, idempotent upserts.
-   - Each decision is written to episodic or short-term memory.
-   - Every turn is audited in `agent_runs`: latency per node, token usage, degraded markers.
+1. **Understand the request.** The Resolution agent first uses simple word rules to tell what the
+   planner wants. It asks the AI model only if those rules do not match. The Reorder agent starts
+   from the alert. The Returns agent starts by sorting the return reason into a type.
+2. **Collect facts at the same time.** The agent looks up business data, searches documents,
+   reads memory, reads active rules, and checks carriers, all in parallel. If one lookup fails, the
+   agent keeps going and notes the problem in a `degraded` list.
+3. **Ask the AI model.** The agent sends only the most useful facts, within a size limit. Text from
+   customers or stored records is marked so the model treats it as data, not as instructions.
+4. **Check the answer with fixed rules.** For example:
+   - Cold products may only go with carriers that can keep them cold.
+   - Medicines, cold products, and lab tests may only be bought from FDA-registered suppliers.
+   - An order must be at least the supplier's minimum, and big enough to cover the shortfall.
+   - A customer with many recent returns goes to a person.
+   - Some return cases always get the same answer, so the AI model is not needed.
+5. **Ask a person.** If an action changes real data, the agent creates an approval and pauses.
+   When a person approves or rejects it, the agent picks up where it stopped.
+6. **Act and remember.** The change is made once, even if a step runs again. The agent saves what
+   happened to memory. Every request is logged with its timing, AI usage, and any problems.
 
-### Shared lifecycles
+### Rules and approvals
 
 ```
-Rules        proposed ── human approval ──▶ active ── outcome feedback ──▶ weight ±
-             (user "going forward…", reorder extractor, returns evaluator)
+Rules        proposed ── a person approves ──▶ active ── feedback ──▶ weight goes up or down
+             (from a planner, from repeated orders, or from returns feedback)
 
-Approvals    pending ──▶ approved | rejected ──▶ executed
+Approvals    pending ──▶ approved or rejected ──▶ done
 ```
 
-Only **active** rules are ever injected into prompts, so text an LLM derived from untrusted input
-cannot reach a system prompt without a human reviewing it.
+The agents only use **active** rules. A rule written by the AI model cannot affect the agents until
+a person approves it. This stops harmful text from sneaking into the agents' instructions.
 
-### Shared core (`src/supply_chain_agent/core`)
+### Shared code (`src/supply_chain_agent/core`)
 
-| Module | Responsibility |
+| File | What it does |
 |---|---|
-| `llm.py` | OpenAI-compatible chat models, including gateway header auth and the Responses API. Optional fallback model. Structured output validated by Pydantic, with retries that feed the error back. Circuit breaker stored in MongoDB. Token usage tracking. |
-| `retrieval.py` | autoEmbed `$vectorSearch`, hybrid `$rankFusion` with `$search`, and native `$rerank`. Falls back in this order: hybrid+rerank → vector+rerank → hybrid → vector. |
-| `memory.py` | One collection for semantic, episodic and short-term (TTL) memory. Dedup by vector score, a retry queue for failed writes, and LLM consolidation of near-duplicates. |
-| `procedures.py` | The governed rule lifecycle. Rules are retrieved by relevance boosted by weight. |
-| `approvals.py` | Idempotent approval requests, typed `interrupt()` and resume payloads, and decisions recorded only once. |
-| `locks.py` | Distributed lock built from a unique index plus a TTL index, with takeover of expired locks. |
-| `context.py` | Token budgets for prompt sections, plus the context manifest stored with each decision. |
-| `graphing.py` | Per-turn state reset, node timing and failure isolation. |
-| `prompts.py` | Markdown prompt files with fail-closed guardrails, `{{placeholder}}` rendering and untrusted-text delimiters. |
-| `bootstrap.py` | Idempotent setup of collections, B-tree/TTL indexes, time series and search indexes, plus the readiness doctor. |
-| `runtime.py` | Process-wide wiring: client, checkpointer, stores, and an LLM built on first use. |
+| `llm.py` | Talks to the AI model. Can switch to a backup model. Checks that answers have the right shape and asks again if not. Stops calling the model for a while after many failures. Counts tokens. |
+| `retrieval.py` | Searches documents by meaning and by keywords, then re-orders the results. If the database does not support a step, it tries a simpler search. |
+| `memory.py` | Stores facts, past events, and recent decisions in one place. Skips near-copies. Retries failed saves. Can merge similar memories. |
+| `procedures.py` | Stores rules and moves them from proposed to active. Finds rules that match a situation. |
+| `approvals.py` | Creates approvals, pauses the agent, and records each decision once. |
+| `locks.py` | Makes sure only one worker handles the same item at a time. |
+| `context.py` | Keeps the facts sent to the model under a size limit. Records which facts were used. |
+| `graphing.py` | Clears old values at the start of each request. Times each step. Keeps one failed step from stopping the whole request. |
+| `prompts.py` | Loads the instructions for each agent from markdown files. |
+| `bootstrap.py` | Sets up the database: collections, indexes, search indexes, and sample data. Checks that all is ready. |
+| `runtime.py` | Creates the shared database connection and tools once per process. |
 
-## Requirements
+## What you need
 
-- Python 3.12+ and [uv](https://docs.astral.sh/uv/).
-- A **dedicated MongoDB Atlas cluster running MongoDB 8.x**. Enable Atlas AI auto-embedding
-  (`autoEmbed`) and native `$rerank` for the project.
-  - The demo creates **6 Search / Vector Search indexes** (more than the free tier allows).
-  - If `$rankFusion` or `$rerank` is unavailable, retrieval falls back automatically. The fallback shows up as a
-    `retrieve_knowledge:variant=…` marker in `degraded`.
-- An OpenAI-compatible LLM endpoint.
+- Python 3.12 or newer, and [uv](https://docs.astral.sh/uv/).
+- A **dedicated MongoDB Atlas cluster with MongoDB 8.x**. Turn on Atlas AI automatic embeddings and
+  reranking for the project. The demo creates **6 search indexes**. This is more than the free tier allows.
+  If some search features are missing, the agents use simpler searches and note it in `degraded`.
+- An AI model endpoint that works like the OpenAI API.
 
-## Quick start
+## Get started
 
 ```bash
 uv sync
-cp .env.example .env                    # set MONGODB_URI and LLM_API_KEY
-uv run supply-chain-agent validate      # collections, indexes, seed, search indexes; waits until queryable
-uv run supply-chain-agent serve         # API :8000 + reorder worker + UI :8501
+cp .env.example .env                    # add MONGODB_URI and LLM_API_KEY
+uv run supply-chain-agent validate      # set up the database and wait until search is ready
+uv run supply-chain-agent serve         # start the API (port 8000), the reorder worker, and the UI (port 8501)
 ```
 
-Open http://localhost:8501 (UI) and http://localhost:8000/docs (OpenAPI). [DEMO.md](DEMO.md) has a
-15-minute presenter script.
+Open http://localhost:8501 for the UI and http://localhost:8000/docs for the API docs.
+[DEMO.md](DEMO.md) has a 15-minute demo script.
 
-**Docker:**
+**With Docker:**
 
 ```bash
-docker compose up --build                    # init (validate) → api, ui, reorder-worker, simulator
-docker compose --profile kafka up --build    # + Kafka broker and WMS event bridge
+docker compose up --build                    # setup, then API, UI, reorder worker, simulator
+docker compose --profile kafka up --build    # also start Kafka and the Kafka reader
 ```
 
-## Configuration
+## Settings
 
-All settings come from environment variables or `.env`. See [.env.example](.env.example) for the full list.
+Put settings in environment variables or in `.env`. [.env.example](.env.example) lists them all.
 
-| Variable | Default | Purpose |
+| Setting | Default | What it does |
 |---|---|---|
-| `MONGODB_URI`, `MONGODB_DB` | –, `supply_chain_agent` | Atlas connection |
-| `CHECKPOINT_TTL_SECONDS` | `1209600` (14 days) | TTL on LangGraph checkpoints |
-| `REALM_ID`, `USER_ID` | `demo_realm`, `planner_001` | Tenant and actor scoping on every query, memory and index filter |
-| `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL` | –, OpenAI, `gpt-4.1-mini` | Primary chat model. `*.azure-api.net` gateways use `api-key` header auth and the Responses API automatically. |
-| `LLM_FALLBACK_*` | unset | Optional fallback model |
-| `GROVE_API_KEY`, `GROVE_BASE_URL`, `GROVE_MODEL` | unset | Legacy gateway variables, used only when `LLM_API_KEY` is unset |
-| `ATLAS_EMBEDDING_MODEL`, `ATLAS_RERANK_MODEL` | `voyage-4`, `rerank-2.5-lite` | Atlas AI models |
-| `ATLAS_HYBRID_ENABLED`, `ATLAS_NATIVE_RERANK_ENABLED` | `true`, `true` | Retrieval features |
-| `RESOLUTION_AUTO_APPROVE_MAX_USD` | `0` | Resolution actions at or below this cost skip approval (0 = always ask) |
-| `REORDER_AUTO_APPROVE_MAX_USD` | `5000` | High-confidence purchase orders at or below this cost are auto-approved |
-| `REORDER_MAX_REJECTIONS` | `3` | Rejections before an alert is escalated |
-| `CONTEXT_TOKEN_BUDGET` | `6000` | Prompt context budget per call |
-| `API_KEY` | unset | When set, every route except `/health` and `/metrics` requires `X-API-Key`. The UI sends it too. |
+| `MONGODB_URI`, `MONGODB_DB` | –, `supply_chain_agent` | Where the database is |
+| `CHECKPOINT_TTL_SECONDS` | `1209600` (14 days) | How long saved agent progress is kept |
+| `REALM_ID`, `USER_ID` | `demo_realm`, `planner_001` | Which customer and user the data belongs to. Every query uses them. |
+| `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL` | –, OpenAI, `gpt-4.1-mini` | The main AI model. Gateways at `*.azure-api.net` are set up for you. |
+| `LLM_FALLBACK_*` | not set | A backup AI model |
+| `GROVE_API_KEY`, `GROVE_BASE_URL`, `GROVE_MODEL` | not set | Old setting names. Used only when `LLM_API_KEY` is not set. |
+| `ATLAS_EMBEDDING_MODEL`, `ATLAS_RERANK_MODEL` | `voyage-4`, `rerank-2.5-lite` | Atlas AI models for search |
+| `ATLAS_HYBRID_ENABLED`, `ATLAS_NATIVE_RERANK_ENABLED` | `true`, `true` | Turn search features on or off |
+| `RESOLUTION_AUTO_APPROVE_MAX_USD` | `0` | Resolution actions at or below this cost need no approval. 0 means always ask. |
+| `REORDER_AUTO_APPROVE_MAX_USD` | `5000` | Orders at or below this cost are approved on their own, if the agent is confident |
+| `REORDER_MAX_REJECTIONS` | `3` | After this many rejections, an alert goes to a person |
+| `CONTEXT_TOKEN_BUDGET` | `6000` | Size limit for the facts sent to the model |
+| `API_KEY` | not set | If set, every API call except `/health` and `/metrics` must send it in `X-API-Key`. The UI sends it too. |
 | `API_URL` | `http://localhost:8000` | Where the UI finds the API |
-| `LOG_JSON` | `false` | Structured JSON logs |
+| `LOG_JSON` | `false` | Write logs as JSON |
 
-## CLI
+## Commands
 
-`uv run supply-chain-agent <command>`:
+Run `uv run supply-chain-agent <command>`:
 
-| Command | Purpose |
+| Command | What it does |
 |---|---|
-| `validate [--reset] [--wait-indexes-seconds N]` | Idempotent Atlas setup plus readiness checks. `--reset` restores this realm's demo data. |
-| `doctor` | Readiness checks only (never prints secrets) |
-| `serve` | Validate, then run the API, the reorder worker and the UI together |
-| `api [--port] [--workers]` / `ui [--port]` | Run the API or the UI alone |
-| `ask "…" [--thread-id]` | Ask the Resolution agent from the terminal |
-| `approvals [--status] [--agent-id]` | List approvals across agents |
-| `decide APPROVAL_ID --approve\|--reject [--note]` | Decide an approval; the waiting agent thread resumes |
-| `worker` | Reorder worker: change stream, atomic claims, per-SKU locks, stale-alert recovery, memory write retries |
-| `simulate [--interval-seconds]` | Inventory consumption and PO delivery simulator |
-| `kafka-consume [--bootstrap] [--topic]` | WMS inventory events from Kafka (`uv sync --extra kafka`) |
-| `extract-procedures` | Propose supplier rules from repeated approved orders (proposals need approval) |
-| `consolidate-memories [--agent-id] [--apply]` | Merge near-duplicate semantic memories (dry run unless `--apply`) |
-| `mcp [--transport stdio\|streamable-http]` | MCP server |
-| `evals [--update-baseline]` | Offline evals against the committed baseline |
+| `validate [--reset] [--wait-indexes-seconds N]` | Sets up the database and checks it. `--reset` puts the demo data back. |
+| `doctor` | Only checks that everything is ready. Never prints secrets. |
+| `serve` | Runs `validate`, then starts the API, the reorder worker, and the UI |
+| `api [--port] [--workers]` / `ui [--port]` | Starts only the API or only the UI |
+| `ask "…" [--thread-id]` | Asks the Resolution agent a question |
+| `approvals [--status] [--agent-id]` | Lists approvals |
+| `decide APPROVAL_ID --approve\|--reject [--note]` | Approves or rejects. The paused agent then continues. |
+| `worker` | Runs the reorder worker. It watches for new alerts and handles each one once. |
+| `simulate [--interval-seconds]` | Uses up stock and delivers orders over time |
+| `kafka-consume [--bootstrap] [--topic]` | Reads stock events from Kafka. Install with `uv sync --extra kafka`. |
+| `extract-procedures` | Suggests supplier rules from orders that were approved many times. A person must approve them. |
+| `consolidate-memories [--agent-id] [--apply]` | Merges similar memories. Shows a preview unless you add `--apply`. |
+| `mcp [--transport stdio\|streamable-http]` | Starts the MCP server |
+| `evals [--update-baseline]` | Runs the offline quality checks |
 
 ## API
 
-Interactive docs are at `/docs`.
+The full, live API docs are at `/docs`.
 
 | Area | Routes |
 |---|---|
@@ -176,12 +175,12 @@ Interactive docs are at `/docs`.
 | Returns | `POST /returns`, `GET /returns`, `GET /returns/{id}`, `POST /returns/{id}/feedback`, `POST /returns/qa`, `POST /returns/root-cause` |
 | Memory | `GET /procedures?agent_id=&status=`, `GET /memories?agent_id=&kind=`, `POST /memories/consolidate` |
 
-Agent turns return a common `TurnResult`:
+Every agent answer has the same shape:
 
 ```json
 {"agent_id": "resolution", "thread_id": "res-…", "status": "completed | awaiting_approval | failed",
  "answer": "…", "approval": {"approval_id": "apr-…", "kind": "expedite", "amount_usd": 1805.4, "…": "…"},
- "data": {"…agent-specific: evidence, manifest, proposal, outcome…"},
+ "data": {"…details that depend on the agent…"},
  "degraded": [], "latency_ms": {"classify": 3.1, "…": 0}, "usage": {"input_tokens": 0, "output_tokens": 0, "calls": 0}}
 ```
 
@@ -196,9 +195,10 @@ curl -s -X POST localhost:8000/approvals/<approval_id>/decision -H 'content-type
 
 ## MCP
 
-The MCP server uses the official SDK (`mcp` 2.x, `MCPServer`). Its tools are `search_knowledge`, `get_shipment`,
-`carrier_options`, `ask_resolution_agent`, `inventory_status`, `submit_return`, `returns_root_cause` and
-`list_pending_approvals`. Tools can request approvals but never bypass them. Example client configuration:
+The MCP server lets other AI tools use this project. It offers these tools: `search_knowledge`,
+`get_shipment`, `carrier_options`, `ask_resolution_agent`, `inventory_status`, `submit_return`,
+`returns_root_cause`, and `list_pending_approvals`. These tools can ask for approval, but they can
+never skip it. Example setup for an MCP client:
 
 ```json
 {
@@ -213,76 +213,77 @@ The MCP server uses the official SDK (`mcp` 2.x, `MCPServer`). Its tools are `se
 
 ## UI
 
-The Streamlit app is a pure HTTP client of the API. Its pages:
-- **Overview**: KPIs, readiness, circuit breaker, demo reset behind a confirmation
-- **Resolution copilot**: chat with approval cards and evidence
-- **Replenishment**: inventory, alerts, purchase orders and the context packet for each PO
-- **Returns**: submit, list and feedback, Q&A, root cause
-- **Approvals inbox**: shared by all agents
+The Streamlit UI only talks to the API. It never reads the database directly. Pages:
+
+- **Overview**: key numbers, setup checks, and a button to reset the demo data
+- **Resolution copilot**: chat, approval cards, and the facts behind each answer
+- **Replenishment**: stock, alerts, purchase orders, and what the agent saw for each order
+- **Returns**: submit returns, give feedback, ask questions, and find root causes
+- **Approvals**: one list for all agents
 - **Shipments & carriers**
 - **Memory & procedures**
 
-## Project layout
+## Where the code lives
 
 ```
 src/supply_chain_agent/
-├── core/          shared platform (see table above)
-├── domain/        healthcare vocabulary, seed data, carrier/lane graph queries
+├── core/          shared code (see the table above)
+├── domain/        product and supplier terms, sample data, carrier route queries
 ├── agents/
-│   ├── base.py        TurnResult, run/resume a turn, run audit
-│   ├── registry.py    agent id → resume() for the approvals inbox
-│   ├── resolution/    graph, intents, tools, prompts/*.md
-│   ├── reorder/       graph, tools (guardrails, policy), service, worker, extractor, alerts, prompts/*.md
-│   └── returns/       graph (fast paths), feedback, analytics (scorecards, RCA, Q&A), prompts/*.md
-├── services.py    cross-agent operations (approval decisions, overview, readiness)
-├── api/app.py     FastAPI service
-├── mcp_server.py  MCP tools
-├── streaming/     simulator, Kafka bridge
-├── ui/            Streamlit app + HTTP client
-├── evals/         offline eval runner, datasets, baseline
-└── cli.py         Typer CLI
-tests/             offline tests (mongomock, in-memory checkpointer, lexical search fake, scripted LLM)
+│   ├── base.py        runs one agent request and logs it
+│   ├── registry.py    finds the right agent to continue after an approval
+│   ├── resolution/    the Resolution agent and its instructions (prompts/*.md)
+│   ├── reorder/       the Reorder agent, its checks, its worker, and its instructions
+│   └── returns/       the Returns agent, supplier scores, reports, and its instructions
+├── services.py    actions used by the API, MCP server, and commands
+├── api/app.py     the FastAPI service
+├── mcp_server.py  the MCP tools
+├── streaming/     the simulator and the Kafka reader
+├── ui/            the Streamlit UI
+├── evals/         the offline quality checks
+└── cli.py         the commands
+tests/             tests that run without a database or AI model
 ```
 
-Prompts live next to each agent in `prompts/*.md`. `system.md` and `guardrails.md` form the system prompt, and a
-missing `guardrails.md` fails closed. Edit them like code; they are reviewed in PRs.
+Each agent keeps its instructions in `prompts/*.md`. `system.md` and `guardrails.md` together form
+the main instructions. If `guardrails.md` is missing, the agent refuses to start. Review changes to
+these files like code changes.
 
 ## Development
 
 ```bash
-uv run pytest -o faulthandler_timeout=120   # 63 offline tests, no Atlas or LLM needed
+uv run pytest -o faulthandler_timeout=120   # 63 tests; no database or AI model needed
 uv run ruff check src tests
-uv run supply-chain-agent evals             # resolution routing, reorder guardrails, returns dispositions
+uv run supply-chain-agent evals             # quality checks for all three agents
 ```
 
-**CI** (`.github/workflows/ci.yml`) runs ruff, pytest, the evals and a Docker build. Evals fail with exit code 2
-when a score drops more than 0.02 below `src/supply_chain_agent/evals/baseline.json`. Run
-`supply-chain-agent evals --update-baseline` only after intentionally changing behaviour.
+**CI** runs the linter, the tests, the quality checks, and a Docker build on every change. The quality
+checks fail if a score drops more than 0.02 below `src/supply_chain_agent/evals/baseline.json`.
+Only run `supply-chain-agent evals --update-baseline` when you changed behavior on purpose.
 
-**Offline test doubles have limits:** mongomock has no sessions, `$lookup` with `let`, or partial indexes.
-So tests run with `MONGODB_TRANSACTIONS=false`, and the code avoids those features where it must run offline.
-Behaviour that depends on Atlas (search indexes, `$rankFusion`, `$rerank`, change streams, transactions) needs
-validating against a real cluster.
+**The tests use a fake database**, and it has limits. It has no transactions and no partial indexes,
+so tests turn transactions off. Search, change feeds, and transactions only work on a real Atlas
+cluster, so test those there.
 
-## Troubleshooting
+## Common problems
 
-| Symptom | Fix |
+| Problem | What to do |
 |---|---|
-| `doctor` shows `search_indexes` not queryable | Indexes take a few minutes to build. `validate --wait-indexes-seconds 600`. |
-| `degraded: retrieve_knowledge:variant=vector` | `$rankFusion` / `$rerank` not available on the cluster or project. Check the MongoDB version and Atlas AI settings. |
-| Index creation fails with an autoEmbed error | Auto-embedding is not enabled for the project, or the model name in `ATLAS_EMBEDDING_MODEL` is not available. |
-| API returns 503 "LLM circuit open" | The LLM failed repeatedly. Fix the endpoint, then reset from the Overview page or `POST /system/circuit/reset`. |
-| Reorder alerts never process | Is `worker` running? (`serve` starts it.) Without change streams it falls back to polling. |
-| UI shows "API unreachable" | Start the API or set `API_URL`. With `API_KEY` set, the UI must have the same value. |
+| `doctor` says search indexes are not ready | Search indexes take a few minutes to build. Run `validate --wait-indexes-seconds 600`. |
+| `degraded` shows `retrieve_knowledge:variant=vector` | The cluster does not support some search steps. Check the MongoDB version and Atlas AI settings. |
+| Creating an index fails with an embedding error | Atlas AI embeddings are off for the project, or the model in `ATLAS_EMBEDDING_MODEL` is not available. |
+| The API says "LLM circuit open" | The AI model failed many times in a row. Fix the model endpoint. Then press reset on the Overview page, or call `POST /system/circuit/reset`. |
+| Reorder alerts never get handled | Check that the `worker` is running. `serve` starts it for you. |
+| The UI says "API unreachable" | Start the API, or set `API_URL`. If `API_KEY` is set, the UI needs the same value. |
 
 ## Where things came from
 
-| Earlier repository | Now |
+| Older project | What it gave this project |
 |---|---|
-| `supply-chain-agent` (tag `pre-consolidation`) | uv packaging, `validate`/`doctor`, scoping, autoEmbed + `$rerank` → `core/`, Resolution agent tools |
-| `Supply_Chain_Resolution_Agent` | Graph routing, parallel retrieval, degraded markers, structured retry, carrier graph, rules, evals → `agents/resolution`, `core/`, `domain/carriers.py`, `evals/` |
-| `Supply_Chain_Reorder_Agent` | Worker, locks, circuit breaker, guardrails, auto-approve policy, transactional POs, context manifest, simulator, Kafka → `agents/reorder`, `streaming/`, `core/` |
-| `Returns_Management_Agent` | Returns pipeline, fast paths, prompt files, rule rewards, scorecards, FastAPI, CI → `agents/returns`, `api/`, `core/prompts.py` |
+| `supply-chain-agent` (tag `pre-consolidation`) | Packaging, the `validate` and `doctor` commands, customer and user scoping, Atlas search setup, and the Resolution agent's lookups |
+| `Supply_Chain_Resolution_Agent` | Request routing, parallel lookups, failure handling, answer checks, the carrier routes, rules, and quality checks |
+| `Supply_Chain_Reorder_Agent` | The worker, locks, model failure handling, order checks, auto-approval, safe order creation, the record of what each order used, the simulator, and Kafka |
+| `Returns_Management_Agent` | The returns steps, fixed return answers, instruction files, rule rewards, supplier scores, the FastAPI service, and CI |
 
-Mirror backups of the three retired repositories are kept as git bundles outside this repo
-(`git clone <name>.bundle` restores one).
+Full backups of the three older projects are saved as git bundles outside this project. To restore
+one, run `git clone <name>.bundle`.

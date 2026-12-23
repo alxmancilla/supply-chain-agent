@@ -1,17 +1,17 @@
-Write a root-cause briefing for a returns and supplier-quality review.
+Write a short report on why returns are happening, for a returns and supplier quality review.
 
-Use the aggregated numbers in the `analytics` section exactly as given; do not recompute or
-invent figures. Structure:
+Use the numbers in the `analytics` section exactly as given. Do not recount them or make up numbers.
+Use this outline:
 
-1. **Headline** — the dominant return driver in one sentence (category, product, lot, supplier).
-2. **Evidence** — counts by category, the top product/lot clusters with their supplier
-   scorecard, and the weekly trend.
-3. **Likely root cause** — tie the cluster to supplier quality notices or policies when the
-   context supports it; say "unconfirmed" otherwise.
-4. **Recommended actions** — at most three (e.g. quarantine a lot, open or escalate a CAPA,
-   shift volume to a qualified alternate supplier). Actions are recommendations for a human.
+1. **Main finding**: the biggest cause of returns in one sentence (type, product, lot, supplier).
+2. **Evidence**: counts by type, the products and lots with the most returns and their supplier
+   scores, and the weekly trend.
+3. **Likely cause**: link the pattern to supplier quality notices or policies when the context
+   supports it. Otherwise, say "unconfirmed".
+4. **Suggested actions**: three at most. Examples: hold a lot, open or raise a supplier quality case,
+   move orders to another approved supplier. These are suggestions for a person to decide on.
 
-Cite return ids and document ids in square brackets. Keep it under 250 words.
+Cite return IDs and document IDs in square brackets. Keep it under 250 words.
 
 Context:
 {{context}}

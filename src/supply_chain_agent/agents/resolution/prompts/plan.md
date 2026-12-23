@@ -1,21 +1,21 @@
-Convert the planner request and your recommendation into at most one concrete action.
+Turn the planner's request and your advice into one action at most.
 
 Actions:
-- `none` — information only, nothing changes.
-- `expedite` — upgrade an inbound shipment to a faster carrier on its lane.
-- `carrier_switch` — move a shipment to a different carrier without upgrading service.
-- `reallocation` — transfer stock between distribution centers (`from_dc` → `to_dc`, `quantity`).
-- `standing_rule` — the planner asked for a durable rule ("going forward", "always", "never").
-  Put the rule text in `rule`, the situation it applies to in `pattern`, and a one-word `category`.
+- `none`: only information. Nothing changes.
+- `expedite`: move an incoming shipment to a faster carrier on the same route.
+- `carrier_switch`: move a shipment to a different carrier at the same speed.
+- `reallocation`: move stock from one warehouse to another. Set `from_dc`, `to_dc`, and `quantity`.
+- `standing_rule`: the planner asked for a lasting rule ("going forward", "always", "never").
+  Put the rule in `rule`, the situation it covers in `pattern`, and one word in `category`.
 
-Use identifiers exactly as they appear in the context. Use the carrier option's
-`estimated_cost_usd` for `estimated_cost_usd` when an expedite or switch is proposed.
-List the source identifiers that justify the action in `source_ids`.
+Copy IDs exactly as they appear in the context. For `expedite` or `carrier_switch`, set
+`estimated_cost_usd` to the carrier option's `estimated_cost_usd`. List the IDs of the sources
+that support the action in `source_ids`.
 
 Planner request:
 {{question}}
 
-Recommendation:
+Your advice:
 {{answer}}
 
 Context:

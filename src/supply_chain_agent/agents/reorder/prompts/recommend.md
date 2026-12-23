@@ -1,24 +1,24 @@
-Draft one purchase-order recommendation for the reorder alert below.
+Write one purchase order suggestion for the reorder alert below.
 
 ## Alert
 {{alert}}
 
-## Inventory position
+## Stock position
 {{inventory}}
 
 ## Supplier offers for this product
 {{offers}}
 
-## Consumption trend
+## How use is changing
 {{trend}}
 
-## Active procedures (approved rules)
+## Active rules (approved by a person)
 {{rules}}
 
-## Recent decisions and past episodes
+## Recent decisions and past events
 {{memories}}
 
 {{prior_errors}}
 
-Return `supplier_id`, `quantity` (integer units), `unit_price` (the offer price), `expedite`,
-`confidence`, `rationale`, `applied_rule_ids` and `source_ids`.
+Return `supplier_id`, `quantity` (whole units), `unit_price` (the offer price), `expedite`,
+`confidence`, `rationale`, `applied_rule_ids`, and `source_ids`.

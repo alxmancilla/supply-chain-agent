@@ -1,22 +1,24 @@
-Choose the physical disposition for this approved return.
+Choose where this approved return goes.
 
-Dispositions:
-- `return_to_stock` — unopened, non-refrigerated, saleable product with adequate dating, after inspection.
-- `quarantine` — hold for QA review when condition or cause is uncertain.
-- `return_to_manufacturer` — manufacturer-caused defect or excursion, recall, or vendor credit program.
-- `reverse_distributor_destroy` — unsaleable product that must be destroyed (expired, damaged,
-  distributor-caused excursion).
-- `credit_no_return` — low-value items credited without physical return.
+Choices:
+- `return_to_stock`: unopened product that does not need to stay cold, can still be sold, and has
+  enough time before it expires. It is checked first.
+- `quarantine`: hold it for a quality check when its condition or the cause is unclear.
+- `return_to_manufacturer`: the maker caused the defect or the temperature problem, the lot was
+  recalled, or the maker has a credit program.
+- `reverse_distributor_destroy`: the product cannot be sold and must be destroyed. Examples: expired,
+  damaged, or a temperature problem caused by us.
+- `credit_no_return`: low-cost items. Give credit and do not ask for the item back.
 
 Rules:
-- Refrigerated (cold-chain) product is never `return_to_stock`.
+- Cold products are never `return_to_stock`.
 - Recalled lots are never `return_to_stock`.
-- Explain the choice in one or two sentences in `reason`, citing policy ids.
+- Explain your choice in one or two sentences in `reason`. Cite policy IDs.
 
 Case:
 {{case}}
 
-Facility's stated reason:
+The facility's reason:
 {{customer}}
 
 Context:

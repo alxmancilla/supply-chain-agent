@@ -1,88 +1,104 @@
-# Presenter script (≈15 minutes)
+# Demo script (about 15 minutes)
 
-One storyline across the supply chain: **Plan/Source** (Reorder) → **Deliver** (Resolution) →
-**Return** (Returns), with outcomes feeding back into supplier scorecards and rule weights.
+The demo follows one story across the supply chain:
+
+1. **Reorder**: buy more stock.
+2. **Resolution**: get late shipments back on track.
+3. **Returns**: handle items that come back.
+
+What happens in returns then changes supplier scores and rule weights. The other agents use them.
 
 ## Before you start
 
 ```bash
-uv run supply-chain-agent validate --reset   # restore seed data; waits for the 6 search indexes
-uv run supply-chain-agent serve              # API :8000, reorder worker, UI :8501
+uv run supply-chain-agent validate --reset   # put the demo data back and wait for the 6 search indexes
+uv run supply-chain-agent serve              # start the API (port 8000), the reorder worker, and the UI (port 8501)
 ```
 
-- **Approve scripted orders before the demo starts.** `serve` runs the reorder worker, which processes the two
-  seeded alerts as soon as it starts. To walk through them by hand on stage, use
-  `serve --no-worker`, or run `api` and `ui` separately.
-- **Make MED-3017 auto-approve reliably** (optional). The Reorder prompt prefers rebuilding safety stock:
-  ≈1,280 units × $5.60 ≈ $7,168. That is over the default `REORDER_AUTO_APPROVE_MAX_USD=5000`, so it goes to
-  approval. Set `REORDER_AUTO_APPROVE_MAX_USD=8000` before `serve` to show an auto-approval, or keep the
-  default and show it landing in the inbox.
-- **Same steps from the CLI:** `ask`, `approvals`, `decide` (see README).
+- **The worker acts right away.** `serve` starts the reorder worker. It handles the two demo alerts as soon as
+  it starts. If you want to handle them by hand during the demo, run `serve --no-worker`.
+- **MED-3017 usually needs approval.** The Reorder agent tries to refill the safety stock too. That order is
+  about 1,280 units × $5.60 ≈ $7,168, which is over the $5,000 auto-approve limit. To show an order that is
+  approved on its own, set `REORDER_AUTO_APPROVE_MAX_USD=8000` before you run `serve`. Or keep the limit and
+  show the order going to the approvals list.
+- **You can also use the command line.** The `ask`, `approvals`, and `decide` commands do the same things.
+  See the README.
 
-## 1. Overview (1 min)
-- **Overview** page: one Atlas cluster holds operational data, a knowledge corpus with autoEmbed, memories,
-  rules, approvals and LangGraph checkpoints.
-- The KPIs show 3 disrupted shipments, 2 open reorder alerts and 5 active rules.
-- **Readiness** shows the 6 search indexes as queryable.
+## 1. Overview (1 minute)
 
-## 2. Replenishment (4 min) — *Plan / Source*
-Seeded situation at **DC-TX**:
+- Open the **Overview** page. Explain that one Atlas cluster holds everything: business data, documents,
+  memories, rules, approvals, and the agents' saved progress.
+- The numbers show 3 shipments with problems, 2 open reorder alerts, and 5 active rules.
+- Under **Readiness**, all 6 search indexes show as ready.
 
-| Alert | Stock | Coverage gap | Options |
+## 2. Reorder (4 minutes)
+
+The demo data has two problems at the Dallas warehouse (**DC-TX**):
+
+| Alert | Stock | Shortfall | Suppliers |
 |---|---|---|---|
-| `MED-3017` IV sets | 420 units, 2 days | 780 units (ROP 1,200) | Sterion Medical $5.60 (FDA), Value Surgical $4.40 (not FDA; allowed for med-surg, 9-day lead time) |
-| `LAB-0331` flu test kits | 35 kits | 85 kits (ROP 120) | Clarity Diagnostics $142 (FDA), QuickTest Global $99 (**not FDA**) |
+| `MED-3017` IV sets | 420 units (2 days left) | 780 units | Sterion Medical, $5.60, FDA registered. Value Surgical, $4.40, not FDA registered. That is allowed for this product, but delivery takes 9 days. |
+| `LAB-0331` flu test kits | 35 kits | 85 kits | Clarity Diagnostics, $142, FDA registered. QuickTest Global, $99, **not FDA registered**. |
 
-1. **Replenishment** page → process the **MED-3017** alert. Open the PO's **context packet**: sources and record
-   counts, the token budget report, guardrails, nodes run and the recommendation snapshot. Explain the
-   auto-approve policy: high confidence **and** ≤ `REORDER_AUTO_APPROVE_MAX_USD`.
-2. Process the **LAB-0331** alert.
-   - Laboratory products require an FDA-registered supplier. An active rule also prefers Clarity Diagnostics,
-     and a seeded episode records a procurement rejection of QuickTest.
-   - If the model still picks QuickTest, the guardrail rejects the draft and it is redrafted (up to 3 attempts,
-     then escalated).
-   - At ≈$12–18k the order goes to the **Approvals** inbox.
-3. **Reject** it with a note:
-   - The alert is requeued with `rejection_count=1`, and the decision is written to short-term memory.
-   - Processing it again creates a fresh approval.
-   - Three rejections escalate the alert.
+1. Go to **Replenishment** and handle the **MED-3017** alert. Open the order's **context packet**. It shows
+   which facts the agent used, how much of the size limit it used, which checks ran, and which steps ran.
+   Explain the rule: an order is approved on its own only if the agent is confident **and** the cost is at or
+   below `REORDER_AUTO_APPROVE_MAX_USD`.
+2. Handle the **LAB-0331** alert.
+   - Lab tests may only come from FDA-registered suppliers.
+   - An active rule also says to prefer Clarity Diagnostics.
+   - Memory has a past case where a person rejected QuickTest.
+   - If the agent still picks QuickTest, the check rejects it and the agent tries again. After 3 tries, the
+     alert goes to a person.
+   - The order costs about $12,000 to $18,000, so it goes to the **Approvals** list.
+3. **Reject** that order and add a note.
+   - The alert goes back in the queue and its rejection count becomes 1.
+   - The decision is saved to short-term memory.
+   - Handling the alert again creates a new approval.
+   - After 3 rejections, the alert goes to a person.
 
-## 3. Shipment resolution (5 min) — *Deliver*
-1. **Resolution copilot** → *"SH-1043 is late…"*. Open the evidence and point out:
-   - the shipment: NDC-1043 carboplatin to DC-AZ, delayed 3 days by a manufacturer allocation; DC-AZ has
-     ≈3.8 days of supply;
-   - a **transfer option** of 200 surplus units at DC-TX (REDIST playbook);
-   - the **TX-AZ carrier options** from the carrier graph: Carrier A 24 h ≈ $1,805, Carrier B 36 h ≈ $1,046;
-   - the **planner preference** memory (premium carriers for oncology);
-   - citations such as `[SOP-EXP-01]` and `[RG-TX-AZ]`, and the per-node latency and token usage.
-2. The proposal pauses with an **approval card**. `RESOLUTION_AUTO_APPROVE_MAX_USD=0` means every
-   state change needs a human. **Approve** it, then show the shipment on its new carrier, or the scheduled
-   transfer, on **Shipments & carriers**.
-3. *"SH-2048 is on temperature hold…"*: only cold-chain certified carriers (A and C) are offered. If the model
-   proposes an uncertified carrier, the proposal is blocked and `degraded` shows `proposal_blocked:…`.
-4. *"Going forward, always …"* creates a **standing rule** approval. After approval the rule is active and
-   appears on **Memory & procedures**.
+## 3. Resolution (5 minutes)
 
-## 4. Returns (4 min) — *Return*
-1. **Returns → Submit** with the defaults: FAC-201, insulin COLD-2048, lot `L-2048-07`, warm on arrival.
-   - Classified as `temperature_excursion` and triaged (normally `approve_credit`; the triage decision comes from
-     the LLM, checked by guardrails).
-   - A **deterministic fast path** routes it to `return_to_manufacturer`, because PolarBio has an open CAPA on
-     that lot. No LLM disposition is needed.
-2. Change the facility to **FAC-305** (three returns in 30 days) and submit again.
-   - The frequent-returner guardrail **escalates** it, and the approval card appears in the same inbox used by
-     the other agents.
-   - Approve → `approve_credit` and a disposition. Reject → `rejected`.
-3. **Returns → Returns** list: record **incorrect** feedback on a return.
-   - The rules it applied lose weight (−0.5).
-   - The evaluator **proposes** a corrective rule, which waits in the inbox. It is not active until approved,
-     so learned rules can't be used for prompt injection.
-4. **Root cause** for `COLD-2048`:
-   - Excursions cluster on lot `L-2048-07` from PolarBio (SUP-COLD).
-   - Approved quality returns raise its `defect_rate_pct` and lower its `quality_score`. The Reorder agent
-     reads that scorecard when choosing suppliers.
+1. Go to **Resolution copilot** and pick *"SH-1043 is late…"*. Open the facts behind the answer and point out:
+   - **The shipment.** It is cancer medicine (carboplatin) going to the Phoenix warehouse. It is 3 days late
+     because the maker cut supply. Phoenix has about 3.8 days of stock left.
+   - **A transfer.** Dallas has 200 extra units it can send.
+   - **Carriers for the Texas–Arizona route.** Carrier A takes 24 hours and costs about $1,805. Carrier B takes
+     36 hours and costs about $1,046.
+   - **A saved preference.** The planner prefers fast carriers for cancer medicine.
+   - **Sources.** The answer cites documents like `[SOP-EXP-01]` and `[RG-TX-AZ]`. It also shows the time and
+     AI usage for each step.
+2. The agent pauses and shows an **approval card**. By default, every change needs a person, because
+   `RESOLUTION_AUTO_APPROVE_MAX_USD=0`. **Approve** it. Then open **Shipments & carriers** and show the new
+   carrier, or the planned transfer.
+3. Pick *"SH-2048 is on temperature hold…"*. Only carriers that can keep products cold (A and C) are offered.
+   If the AI model picks another carrier, the plan is blocked and `degraded` shows `proposal_blocked:…`.
+4. Type a message that starts with *"Going forward, always …"*. The agent asks for approval to save a
+   **standing rule**. After approval, the rule is active and shows on **Memory & procedures**.
 
-## 5. Close (1 min)
-- `GET /metrics` (Prometheus) and `GET /runs` (latency, tokens and degraded markers for each agent turn).
-- `supply-chain-agent mcp`: the same tools from any MCP client. Actions still go through approvals.
-- Reset for the next audience: **Overview → Danger zone → Reset demo data**, or `validate --reset`.
+## 4. Returns (4 minutes)
+
+1. Go to **Returns → Submit return** and keep the default values: facility FAC-201, insulin COLD-2048,
+   lot `L-2048-07`, arrived warm.
+   - The agent marks it as a temperature problem and decides what to do. This is usually "give credit". The
+     AI model makes this choice, and fixed rules check it.
+   - A **fixed rule** sends the insulin back to the maker. The maker (PolarBio) has an open quality problem on
+     this lot. The AI model is not needed for this step.
+2. Change the facility to **FAC-305** and submit again. This facility already has 3 returns in the last 30 days.
+   - The agent sends it to a person. The approval card shows in the same list the other agents use.
+   - If you approve, the facility gets credit and the agent decides where the item goes. If you reject, the
+     return is rejected.
+3. Go to **Returns → Returns** and mark a decision as **incorrect**.
+   - The rules used for that decision lose weight.
+   - The agent **suggests** a new rule. It waits in the approvals list. It does not work until a person
+     approves it. This way, a learned rule cannot slip bad instructions into the agents.
+4. Go to **Root cause** and enter `COLD-2048`.
+   - Most temperature problems come from one lot (`L-2048-07`) from one maker (PolarBio, SUP-COLD).
+   - Confirmed quality returns raise that maker's defect rate and lower its quality score. The Reorder agent
+     sees this score when it picks a supplier.
+
+## 5. Wrap up (1 minute)
+
+- Show `GET /metrics` and `GET /runs`. They show the time, AI usage, and problems for every agent request.
+- Show `supply-chain-agent mcp`. Other AI tools can use the same actions, and changes still need approval.
+- To reset for the next group, use **Overview → Danger zone → Reset demo data**, or run `validate --reset`.
