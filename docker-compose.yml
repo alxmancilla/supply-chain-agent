@@ -1,0 +1,64 @@
+# MongoDB Atlas is required (dedicated cluster, MongoDB 8.x). Configure .env first.
+#   docker compose up --build                   # API, UI, reorder worker, simulator
+#   docker compose --profile kafka up --build   # + Kafka broker and WMS event bridge
+x-app: &app
+  build: .
+  image: supply-chain-agent:local
+  env_file: .env
+  restart: unless-stopped
+  depends_on:
+    init:
+      condition: service_completed_successfully
+
+services:
+  init:
+    build: .
+    image: supply-chain-agent:local
+    env_file: .env
+    environment: { ROLE: init }
+    command: ["supply-chain-agent", "validate", "--wait-indexes-seconds", "600"]
+
+  api:
+    <<: *app
+    environment: { ROLE: api }
+    command: ["supply-chain-agent", "api", "--workers", "2"]
+    ports: ["8000:8000"]
+
+  ui:
+    <<: *app
+    environment: { ROLE: ui, API_URL: "http://api:8000" }
+    command: ["supply-chain-agent", "ui"]
+    ports: ["8501:8501"]
+
+  reorder-worker:
+    <<: *app
+    environment: { ROLE: worker }
+    command: ["supply-chain-agent", "worker"]
+
+  simulator:
+    <<: *app
+    environment: { ROLE: simulator }
+    command: ["supply-chain-agent", "simulate", "--interval-seconds", "15"]
+
+  kafka:
+    profiles: ["kafka"]
+    image: apache/kafka:3.9.1
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_NUM_PARTITIONS: 3
+    ports: ["9092:9092"]
+
+  kafka-bridge:
+    <<: *app
+    profiles: ["kafka"]
+    environment: { ROLE: kafka }
+    command: ["supply-chain-agent", "kafka-consume", "--bootstrap", "kafka:9092"]
+    depends_on:
+      init: { condition: service_completed_successfully }
+      kafka: { condition: service_started }

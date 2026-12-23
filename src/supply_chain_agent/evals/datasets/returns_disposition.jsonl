@@ -1,0 +1,12 @@
+{"name": "recall", "category": "recalled_lot", "unit_cost": 240, "lot_id": "L-1", "disposition": "return_to_manufacturer"}
+{"name": "excursion lot under CAPA", "category": "temperature_excursion", "unit_cost": 240, "lot_id": "L-2048-07", "capa_text": "open corrective action on lot L-2048-07", "defect_rate_pct": 1.0, "disposition": "return_to_manufacturer"}
+{"name": "excursion high-defect supplier", "category": "temperature_excursion", "unit_cost": 95, "lot_id": "L-9", "defect_rate_pct": 2.4, "disposition": "return_to_manufacturer"}
+{"name": "excursion distributor-caused", "category": "temperature_excursion", "unit_cost": 95, "lot_id": "L-9", "defect_rate_pct": 0.3, "disposition": "reverse_distributor_destroy"}
+{"name": "short dated", "category": "expired_short_dated", "unit_cost": 9, "lot_id": "L-3", "disposition": "reverse_distributor_destroy"}
+{"name": "low value overstock", "category": "overstock", "unit_cost": 12, "lot_id": "L-4", "disposition": "credit_no_return"}
+{"name": "low value wrong item", "category": "wrong_item", "unit_cost": 18, "lot_id": "L-5", "disposition": "credit_no_return"}
+{"name": "low value damaged", "category": "damaged_in_transit", "unit_cost": 6.5, "lot_id": "L-6", "disposition": "credit_no_return"}
+{"name": "boundary $25", "category": "overstock", "unit_cost": 25, "lot_id": "L-7", "disposition": "credit_no_return"}
+{"name": "high value overstock needs LLM", "category": "overstock", "unit_cost": 85, "lot_id": "L-8", "disposition": null}
+{"name": "defective device needs LLM", "category": "defective_device", "unit_cost": 6.5, "lot_id": "L-3017-09", "disposition": null}
+{"name": "damaged high value needs LLM", "category": "damaged_in_transit", "unit_cost": 160, "lot_id": "L-10", "disposition": null}
