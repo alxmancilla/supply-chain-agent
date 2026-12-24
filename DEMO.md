@@ -1,141 +1,104 @@
-# Demo Script
+# Demo script (about 15 minutes)
 
-This is an **Atlas-only** healthcare distribution demo path that uses MongoDB
-Atlas, Atlas Vector Search, rerank, LangGraph state, memory, and a configured LLM.
+The demo follows one story across the supply chain:
 
-## What You Are About to Show
+1. **Reorder**: buy more stock.
+2. **Resolution**: get late shipments back on track.
+3. **Returns**: handle items that come back.
 
-In plain English, this demo shows an AI agent solving a healthcare distribution
-disruption:
+What happens in returns then changes supplier scores and rule weights. The other agents use them.
 
-1. A user asks about a late shipment, allocation shortage, or cold-chain hold.
-2. The agent checks operational facts such as shipments, inventory, manufacturers/distribution partners, and POs.
-3. It retrieves relevant policies, playbooks, memories, and prior incidents.
-4. It recommends a next step with supporting evidence.
-5. If the next step changes business state, it drafts the action and pauses for human approval.
-
-The story is McKesson-style healthcare distribution, but it intentionally avoids
-PHI, patient-specific details, and clinical recommendations. The agent supports
-operations decisions; humans remain responsible for final actions.
-
-MongoDB matters because the connected demo uses it for live-style business data,
-retrieval, long-term memory, LangGraph checkpoints, and pending approval records.
-LangChain connects the agent to tools and the LLM. LangGraph keeps the workflow
-stateful and resumable.
-
-## 5-Minute Presenter Flow
-
-1. Start with **Readiness** to show Atlas data, LLM configuration, and the three M0-compatible Vector Search indexes are ready.
-2. Choose **Late critical shipment** to show the agent grounding its answer in operational MongoDB collections.
-3. Choose **Full platform story** to show operational data, playbooks, planner memory, prior incidents, and LLM reasoning working together.
-4. Choose **Planner memory** or **Prior incident recall** to make memory easy to explain.
-5. Choose **Approval workflow**, then approve or reject using the same Thread ID to show MongoDB-backed LangGraph checkpoints.
-6. Open **Workflow** to explain how MongoDB Atlas, LangChain, LangGraph, and Deep Agents fit together.
-7. Close with the platform message: MongoDB stores data, vector-search context, memory, checkpoints, and approval records for the agent.
-
-## 1. Atlas Showcase Path
-
-Use this path when you want to show the real MongoDB value: operational data, state, memory, vector retrieval, and rerank.
-
-Atlas mode is **M0-compatible by default** because it creates three Vector
-Search indexes, which fits the Free cluster's three Search / Vector Search index
-limit. For smoother live demos, higher limits, and less resource contention,
-**M10+ is still recommended**.
-
-Create your environment file:
+## Before you start
 
 ```bash
-cp .env.example .env
+uv run supply-chain-agent validate --reset   # put the demo data back and wait for the 6 search indexes
+uv run supply-chain-agent serve              # start the API (port 8000), the reorder worker, and the UI (port 8501)
 ```
 
-Set these values in `.env`:
+- **The worker acts right away.** `serve` starts the reorder worker. It handles the two demo alerts as soon as
+  it starts. If you want to handle them by hand during the demo, run `serve --no-worker`.
+- **MED-3017 usually needs approval.** The Reorder agent also refills the safety stock, and orders more when
+  use is rising. In testing it ordered 1,800 units × $5.60 = $10,080. That is over the $5,000 auto-approve
+  limit. To show an order that is approved on its own, set `REORDER_AUTO_APPROVE_MAX_USD=12000` before you run
+  `serve`. Or keep the limit and show the order going to the approvals list.
+- **You can also use the command line.** The `ask`, `approvals`, and `decide` commands do the same things.
+  See the README.
 
-```bash
-MONGODB_URI=<your-atlas-connection-string>
-MONGODB_DB=supply_chain_agent
-LLM_API_KEY=<your-llm-api-key>
-LLM_MODEL=<your-model>
-```
+## 1. Overview (1 minute)
 
-If your LLM provider uses a custom base URL or API-key header, also set:
+- Open the **Overview** page. Explain that one Atlas cluster holds everything: business data, documents,
+  memories, rules, approvals, and the agents' saved progress.
+- The numbers show 3 shipments with problems, 2 open reorder alerts, and 5 active rules.
+- Under **Readiness**, all 6 search indexes show as ready.
 
-```bash
-LLM_BASE_URL=<your-provider-url>
-LLM_API_KEY_HEADER=api-key
-LLM_USE_RESPONSES_API=true
-```
+## 2. Reorder (4 minutes)
 
-Prepare Atlas:
+The demo data has two problems at the Dallas warehouse (**DC-TX**):
 
-```bash
-uv run supply-chain-agent validate
-```
+| Alert | Stock | Shortfall | Suppliers |
+|---|---|---|---|
+| `MED-3017` IV sets | 420 units (2 days left) | 780 units | Sterion Medical, $5.60, FDA registered. Value Surgical, $4.40, not FDA registered. That is allowed for this product, but delivery takes 9 days. |
+| `LAB-0331` flu test kits | 35 kits | 85 kits | Clarity Diagnostics, $142, FDA registered. QuickTest Global, $99, **not FDA registered**. |
 
-`validate` seeds the scoped demo data, ensures the three M0-compatible Vector
-Search indexes, and reruns readiness checks without printing secrets. If indexes
-are not ready yet, wait a minute and rerun it. Atlas Search indexes can exist
-before they are queryable.
+1. Go to **Replenishment** and handle the **MED-3017** alert. Open the order's **context packet**. It shows
+   which facts the agent used, how much of the size limit it used, which checks ran, and which steps ran.
+   Explain the rule: an order is approved on its own only if the agent is confident **and** the cost is at or
+   below `REORDER_AUTO_APPROVE_MAX_USD`.
+2. Handle the **LAB-0331** alert.
+   - Lab tests may only come from FDA-registered suppliers.
+   - An active rule also says to prefer Clarity Diagnostics.
+   - Memory has a past case where a person rejected QuickTest.
+   - If the agent still picks QuickTest, the check rejects it and the agent tries again. After 3 tries, the
+     alert goes to a person.
+   - The order costs about $12,000 to $21,000 (in testing: 150 kits, $21,300), so it goes to the **Approvals** list.
+3. **Reject** that order and add a note.
+   - The alert goes back in the queue and its rejection count becomes 1.
+   - The decision is saved to short-term memory.
+   - Handling the alert again creates a new approval.
+   - After 3 rejections, the alert goes to a person.
 
-Run the guided Atlas walkthrough:
+## 3. Resolution (5 minutes)
 
-```bash
-uv run supply-chain-agent demo --thread-id atlas-demo-001
-```
+1. Go to **Resolution copilot** and pick *"SH-1043 is late…"*. Open the facts behind the answer and point out:
+   - **The shipment.** It is cancer medicine (carboplatin) going to the Phoenix warehouse. It is 3 days late
+     because the maker cut supply. Phoenix has about 3.8 days of stock left.
+   - **A transfer.** Dallas has 200 extra units it can send.
+   - **Carriers for the Texas–Arizona route.** Carrier A takes 24 hours and costs about $1,805. Carrier B takes
+     36 hours and costs about $1,046.
+   - **A saved preference.** The planner prefers fast carriers for cancer medicine.
+   - **Sources.** The answer cites documents like `[SOP-EXP-01]` and `[RG-TX-AZ]`. It also shows the time and
+     AI usage for each step.
+2. The agent pauses and shows an **approval card**. By default, every change needs a person, because
+   `RESOLUTION_AUTO_APPROVE_MAX_USD=0`. **Approve** it. Then open **Shipments & carriers** and show the new
+   carrier, or the planned transfer.
+3. Pick *"SH-2048 is on temperature hold…"*. Only carriers that can keep products cold (A and C) are offered.
+   If the AI model picks another carrier, the plan is blocked and `degraded` shows `proposal_blocked:…`.
+4. Type a message that starts with *"Going forward, always …"*. The agent asks for approval to save a
+   **standing rule**. After approval, the rule is active and shows on **Memory & procedures**.
 
-Approve the pending action from the CLI walkthrough. Streamlit demonstrates both
-approval and rejection; the CLI walkthrough demonstrates approval resume.
+## 4. Returns (4 minutes)
 
-```bash
-uv run supply-chain-agent approve --thread-id atlas-demo-001
-```
+1. Go to **Returns → Submit return** and keep the default values: facility FAC-201, insulin COLD-2048,
+   lot `L-2048-07`, arrived warm.
+   - The agent marks it as a temperature problem and decides what to do. This is usually "give credit". The
+     AI model makes this choice, and fixed rules check it.
+   - A **fixed rule** sends the insulin back to the maker. The maker (PolarBio) has an open quality problem on
+     this lot. The AI model is not needed for this step.
+2. Change the facility to **FAC-305** and submit again. This facility already has 3 returns in the last 30 days.
+   - The agent sends it to a person. The approval card shows in the same list the other agents use.
+   - If you approve, the facility gets credit and the agent decides where the item goes. If you reject, the
+     return is rejected.
+3. Go to **Returns → Returns** and mark a decision as **incorrect**.
+   - The rules used for that decision lose weight.
+   - The agent **suggests** a new rule. It waits in the approvals list. It does not work until a person
+     approves it. This way, a learned rule cannot slip bad instructions into the agents.
+4. Go to **Root cause** and enter `COLD-2048`.
+   - Most temperature problems come from one lot (`L-2048-07`) from one maker (PolarBio, SUP-COLD).
+   - Confirmed quality returns raise that maker's defect rate and lower its quality score. The Reorder agent
+     sees this score when it picks a supplier.
 
-## 2. Streamlit Demo
+## 5. Wrap up (1 minute)
 
-Start the UI:
-
-```bash
-uv run supply-chain-agent serve --wait-indexes-seconds 300
-```
-
-Use `serve` for every backend restart. It runs the Atlas validation task before
-Streamlit starts, so the demo verifies data and indexes each time.
-
-Demo flow:
-
-1. Open **Readiness** and confirm the validation checks are green.
-2. Open **Ask Agent** and choose scenarios from the simple picker.
-3. Ask **Late critical shipment** to show operational data grounding.
-4. Ask **Full platform story** to show retrieval, memory, and reasoning together.
-5. Ask **Approval workflow**, then click **Approve pending action** or **Reject pending action** using the same Thread ID.
-6. Open **Workflow** to explain LangChain, LangGraph, Deep Agents, and MongoDB Atlas.
-7. Close by naming the MongoDB benefits: operational data, vector search, memory, checkpoints, and approval history in Atlas.
-
-## 3. What Just Happened
-
-In Atlas mode, the agent uses these pieces:
-
-- `get_supply_chain_snapshot`: reads shipment, product, manufacturer/distribution partner, PO, and inventory data.
-- `search_supply_chain_knowledge`: retrieves SOPs, contracts, and playbooks with Atlas Vector Search.
-- `recall_planner_memory`: retrieves agent/user-scoped long-term memory.
-- `recall_prior_incidents`: retrieves agent/user-scoped resolved incidents.
-- `submit_action_for_approval`: drafts a state-changing action and pauses for human approval.
-- `MongoDBSaver`: persists LangGraph thread state.
-- `MongoDBStore`: persists long-term agent memory.
-- The Streamlit UI can resume the pending action with approval or rejection.
-
-## Troubleshooting
-
-Run this first:
-
-```bash
-uv run supply-chain-agent validate
-```
-
-Common fixes:
-
-- Missing LLM key: set `LLM_API_KEY` in `.env`.
-- MongoDB connection fails: check `MONGODB_URI`, network access, and Atlas IP access list.
-- No seed data: run `uv run supply-chain-agent validate`.
-- Missing indexes: run `uv run supply-chain-agent validate`.
-- Indexes not ready: wait and rerun `uv run supply-chain-agent validate`.
-- Approval/rejection does not resume: use the same thread ID that created the pending approval.
+- Show `GET /metrics` and `GET /runs`. They show the time, AI usage, and problems for every agent request.
+- Show `supply-chain-agent mcp`. Other AI tools can use the same actions, and changes still need approval.
+- To reset for the next group, use **Overview → Danger zone → Reset demo data**, or run `validate --reset`.

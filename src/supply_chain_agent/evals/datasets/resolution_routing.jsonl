@@ -1,0 +1,18 @@
+{"text": "SH-1043 is late. What should we do?", "intent": "shipment", "entities": {"shipment_id": "SH-1043"}}
+{"text": "Shipment sh-2048 is stuck on temperature hold at DC-CA", "intent": "shipment", "entities": {"shipment_id": "SH-2048"}}
+{"text": "OncoPharm declared an allocation on NDC-1043, how do we cover DC-AZ?", "intent": "shipment", "entities": {"product_id": "NDC-1043"}}
+{"text": "Should we expedite the gloves going to Ontario?", "intent": "shipment", "entities": {}}
+{"text": "Which carriers serve TX-AZ?", "intent": "carrier", "entities": {"lane_id": "TX-AZ"}}
+{"text": "Cheapest reefer option for 18,000 lb on TX-CA", "intent": "carrier", "entities": {"lane_id": "TX-CA", "weight_lb": 18000.0, "cold_chain": true}}
+{"text": "What is the transit time from AZ to CA?", "intent": "carrier", "entities": {"lane_id": "AZ-CA"}}
+{"text": "Move 12k lbs on TX -> NM, what does it cost?", "intent": "carrier", "entities": {"lane_id": "TX-NM", "weight_lb": 12000.0}}
+{"text": "What does the expedite SOP require above $5,000?", "intent": "policy", "entities": {}}
+{"text": "Is a transfer allowed under the OncoPharm contract?", "intent": "policy", "entities": {}}
+{"text": "Going forward, check transfers before expediting oncology product.", "intent": "rule", "entities": {}}
+{"text": "From now on use Carrier C for insulin", "intent": "rule", "entities": {}}
+{"text": "Never ship vaccines with Carrier B", "intent": "rule", "entities": {"cold_chain": true}}
+{"text": "What do you remember about my preferences?", "intent": "memory", "entities": {}}
+{"text": "What did we do last time with cold-chain holds?", "intent": "memory", "entities": {"cold_chain": true}}
+{"text": "Show me the history of oncology incidents", "intent": "memory", "entities": {}}
+{"text": "Inventory at DC-TX for MED-3017", "intent": "general", "entities": {"product_id": "MED-3017", "dc_ids": ["DC-TX"]}}
+{"text": "Hello, who are you?", "intent": "general", "entities": {}}
