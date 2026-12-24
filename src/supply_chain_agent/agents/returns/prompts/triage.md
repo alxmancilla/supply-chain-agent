@@ -14,6 +14,9 @@ Guidance:
 - `confidence` is how sure you are about the decision (0 to 1), not about the type.
 - `flags` are short snake_case labels for risks you notice (for example `high_value`, `supplier_quality`).
 - `applied_rule_ids` lists only rule IDs from the context that you actually followed.
+- The facts include `frequent_returner=YES` or `frequent_returner=NO`. This check is already done.
+  If it says NO, do not escalate because of the facility's return count, and do not apply rules
+  about frequent returners.
 
 Case:
 {{case}}

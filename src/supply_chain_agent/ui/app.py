@@ -31,7 +31,7 @@ def table(rows: list[dict] | None, columns: list[str] | None = None, height: int
     df = pd.DataFrame(rows)
     if columns:
         df = df[[c for c in columns if c in df.columns]]
-    st.dataframe(df, use_container_width=True, hide_index=True, height=height)
+    st.dataframe(df, width="stretch", hide_index=True, height=height or "auto")
 
 
 def approver() -> str:
@@ -52,9 +52,9 @@ def approval_card(approval: dict[str, Any], key: str) -> Any:
             st.caption(approval["summary"])
         note = st.text_input("Note", key=f"note-{key}")
         a, r = st.columns(2)
-        if a.button("✅ Approve", key=f"approve-{key}", use_container_width=True, type="primary"):
+        if a.button("✅ Approve", key=f"approve-{key}", width="stretch", type="primary"):
             return call(api().decide, approval["approval_id"], True, approver(), note)
-        if r.button("❌ Reject", key=f"reject-{key}", use_container_width=True):
+        if r.button("❌ Reject", key=f"reject-{key}", width="stretch"):
             return call(api().decide, approval["approval_id"], False, approver(), note)
     return None
 
@@ -136,7 +136,7 @@ def resolution_page() -> None:
     ss.setdefault("res_history", [])
     top = st.columns([3, 1])
     prompt = top[0].selectbox("Scenario", ["—"] + RESOLUTION_PROMPTS)
-    if top[1].button("New conversation", use_container_width=True):
+    if top[1].button("New conversation", width="stretch"):
         ss.res_thread, ss.res_history = f"res-{uuid4().hex[:8]}", []
         st.rerun()
     st.caption(f"Thread `{ss.res_thread}`")
@@ -170,14 +170,14 @@ def resolution_page() -> None:
 def reorder_page() -> None:
     st.title("📦 Replenishment Control Tower")
     c = st.columns(4)
-    if c[0].button("Simulator tick", use_container_width=True):
+    if c[0].button("Simulator tick", width="stretch"):
         st.json(call(api().post, "/simulator/tick"), expanded=False)
-    if c[1].button("Process next pending alert", use_container_width=True):
+    if c[1].button("Process next pending alert", width="stretch"):
         with st.spinner("Agent working…"):
             st.session_state["reorder_turns"] = call(api().post, "/reorder/drain", limit=1) or []
-    if c[2].button("Extract supplier rules", use_container_width=True):
+    if c[2].button("Extract supplier rules", width="stretch"):
         st.json(call(api().post, "/reorder/extract-procedures"), expanded=False)
-    if c[3].button("Refresh", use_container_width=True):
+    if c[3].button("Refresh", width="stretch"):
         st.rerun()
     for i, turn in enumerate(st.session_state.get("reorder_turns", [])):
         st.markdown(f"**{turn['status']}** — {turn['answer']}")

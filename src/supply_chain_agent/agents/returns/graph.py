@@ -106,6 +106,16 @@ def source_ids(ctx: dict[str, Any]) -> list[str]:
     return sorted(i for i in ids if i)
 
 
+def frequent_returner_fact(count: int | None) -> str:
+    """State the result of the frequent-returner check plainly. Live testing showed the model applying the
+    "three or more returns" rule to a facility with two when it only saw the raw count."""
+    if count is None:
+        return "frequent_returner=UNKNOWN (the return count could not be checked)"
+    verdict = "YES" if count >= FREQUENT_RETURNER_THRESHOLD else "NO"
+    return (f"frequent_returner={verdict} ({count} prior returns in the last {FREQUENT_RETURNER_DAYS} days; "
+            f"the threshold is {FREQUENT_RETURNER_THRESHOLD}). This check is already done for you.")
+
+
 def supplier_has_open_capa(state: Any) -> tuple[bool, str]:
     ctx, lot = state.get("context") or {}, state["request"]["lot_id"]
     card = (ctx.get("supplier") or {}).get("scorecard") or {}
@@ -231,7 +241,7 @@ def build_graph(runtime: Runtime) -> Any:
             f"product: {product.get('product_id')} {product.get('name')} category={product.get('category')} "
             f"cold_chain={product.get('cold_chain')} unit_cost={product.get('unit_cost')}",
             f"supplier: {supplier.get('supplier_id')} {supplier.get('name')} scorecard={supplier.get('scorecard')}",
-            f"facility returns in last {FREQUENT_RETURNER_DAYS} days: {ctx.get('facility_returns_30d')}",
+            frequent_returner_fact(ctx.get("facility_returns_30d")),
         ]
         sections = [
             Section("facts", facts, 100),

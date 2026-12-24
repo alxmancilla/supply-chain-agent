@@ -252,7 +252,7 @@ these files like code changes.
 ## Development
 
 ```bash
-uv run pytest -o faulthandler_timeout=120   # 63 tests; no database or AI model needed
+uv run pytest -o faulthandler_timeout=120   # 71 tests, including every UI page; no database or AI model needed
 uv run ruff check src tests
 uv run supply-chain-agent evals             # quality checks for all three agents
 ```

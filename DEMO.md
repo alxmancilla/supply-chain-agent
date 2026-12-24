@@ -17,10 +17,10 @@ uv run supply-chain-agent serve              # start the API (port 8000), the re
 
 - **The worker acts right away.** `serve` starts the reorder worker. It handles the two demo alerts as soon as
   it starts. If you want to handle them by hand during the demo, run `serve --no-worker`.
-- **MED-3017 usually needs approval.** The Reorder agent tries to refill the safety stock too. That order is
-  about 1,280 units × $5.60 ≈ $7,168, which is over the $5,000 auto-approve limit. To show an order that is
-  approved on its own, set `REORDER_AUTO_APPROVE_MAX_USD=8000` before you run `serve`. Or keep the limit and
-  show the order going to the approvals list.
+- **MED-3017 usually needs approval.** The Reorder agent also refills the safety stock, and orders more when
+  use is rising. In testing it ordered 1,800 units × $5.60 = $10,080. That is over the $5,000 auto-approve
+  limit. To show an order that is approved on its own, set `REORDER_AUTO_APPROVE_MAX_USD=12000` before you run
+  `serve`. Or keep the limit and show the order going to the approvals list.
 - **You can also use the command line.** The `ask`, `approvals`, and `decide` commands do the same things.
   See the README.
 
@@ -50,7 +50,7 @@ The demo data has two problems at the Dallas warehouse (**DC-TX**):
    - Memory has a past case where a person rejected QuickTest.
    - If the agent still picks QuickTest, the check rejects it and the agent tries again. After 3 tries, the
      alert goes to a person.
-   - The order costs about $12,000 to $18,000, so it goes to the **Approvals** list.
+   - The order costs about $12,000 to $21,000 (in testing: 150 kits, $21,300), so it goes to the **Approvals** list.
 3. **Reject** that order and add a note.
    - The alert goes back in the queue and its rejection count becomes 1.
    - The decision is saved to short-term memory.

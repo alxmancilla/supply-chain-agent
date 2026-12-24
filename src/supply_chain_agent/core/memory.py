@@ -69,8 +69,12 @@ class MemoryStore:
             raise ValueError("memory content is empty")
         now = utcnow()
         if kind == "semantic" and dedup:
-            similar = self.recall(agent_id, kind, content, limit=1, user_id=user_id)
-            if similar and similar[0].get("_score", 0) >= self.settings.memory_dedup_score:
+            # Exact match first: autoEmbed indexes new documents after a short delay (~20 s on Atlas),
+            # so a repeat written right away would not be found by vector search yet.
+            exact = self.coll.find_one({**self._scope(agent_id, kind, user_id), "content": content},
+                                       {"memory_id": 1})
+            similar = [exact] if exact else self.recall(agent_id, kind, content, limit=1, user_id=user_id)
+            if similar and (exact or similar[0].get("_score", 0) >= self.settings.memory_dedup_score):
                 memory_id = similar[0]["memory_id"]
                 self.coll.update_one(
                     {"realm_id": self.settings.realm_id, "memory_id": memory_id},

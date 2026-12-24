@@ -147,7 +147,10 @@ class ProcedureStore:
 def format_rules(rules: list[dict[str, Any]]) -> str:
     if not rules:
         return ""
-    return "\n".join(
-        f"- [{r['rule_id']}] ({r.get('category', 'general')}, weight {float(r.get('weight', 0) or 0):+.1f}) {r['rule']}"
-        for r in rules
-    )
+    # The pattern says WHEN a rule applies. Without it the model treats conditional rules as unconditional.
+    lines = []
+    for r in rules:
+        head = f"- [{r['rule_id']}] ({r.get('category', 'general')}, weight {float(r.get('weight', 0) or 0):+.1f})"
+        pattern = (r.get("pattern") or "").strip()
+        lines.append(f"{head} ONLY WHEN: {pattern} → {r['rule']}" if pattern else f"{head} {r['rule']}")
+    return "\n".join(lines)

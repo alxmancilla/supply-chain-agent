@@ -116,6 +116,11 @@ def test_memory_dedup_and_retry_queue(runtime):
     first = mem.remember("resolution", "semantic", "Planner prefers Carrier C for insulin.", user_id="u")
     dup = mem.remember("resolution", "semantic", "Planner prefers Carrier C for insulin.", user_id="u")
     assert dup == {"memory_id": first["memory_id"], "status": "deduplicated"}
+    lagging = mem._search
+    mem._search = lambda *a, **k: retrieval.SearchResult([], "vector")  # index has not caught up yet
+    assert mem.remember("resolution", "semantic", "Planner prefers Carrier C for insulin.",
+                        user_id="u")["status"] == "deduplicated"
+    mem._search = lagging
     mem.remember("reorder", "short_term", "approved PO", metadata={"product_id": "P"})
     assert mem.recent_short_term("reorder", {"product_id": "P"})[0]["expires_at"] > utcnow()
 
@@ -151,6 +156,14 @@ def test_context_budget_trims_lowest_priority_first():
     fitted, report = fit_sections(sections, 300)
     assert fitted["rules"] == "keep this rule"
     assert report.sections["episodes"]["dropped"] >= 1 and report.trimmed and report.used <= 300
+
+
+def test_format_rules_says_when_a_rule_applies():
+    from supply_chain_agent.core.procedures import format_rules
+
+    text = format_rules([{"rule_id": "rule-1", "category": "triage", "weight": 1,
+                          "pattern": "Facility with three or more returns in 30 days", "rule": "Escalate."}])
+    assert "ONLY WHEN: Facility with three or more returns in 30 days → Escalate." in text
 
 
 def test_prompts_fail_closed_and_render_safely():

@@ -122,10 +122,26 @@ the right agent continues from where it stopped.
 
 All of the work is on the `consolidation` branch.
 
-- **Offline checks pass:** 63 tests, the linter, and all three quality checks score 1.0 against
-  `src/supply_chain_agent/evals/baseline.json`.
-- **Not yet tested on a real Atlas cluster.** Before the first demo, run `supply-chain-agent validate` on the
-  dedicated cluster. Then follow [DEMO.md](../DEMO.md).
+- **Offline checks pass:** 71 tests (including every UI page), the linter, and all three quality checks
+  score 1.0 against `src/supply_chain_agent/evals/baseline.json`.
+- **Tested on the real Atlas cluster** (MongoDB 9.0.9) with the real AI model on Dec 23, 2026:
+  - `validate` built everything on the first try: collections, 34 indexes, sample data, and all 6 search indexes.
+  - Document search used the full hybrid + rerank path. Memory, rule, and returns search found the right items.
+  - All three agents worked end to end, including approvals through the shared list and the database
+    transaction for new orders. A Resolution request took about 24 seconds, mostly waiting on the AI model.
+  - The API and all UI pages worked against the live database.
+
+### Problems found in live testing (fixed)
+
+- **Rules were shown without saying when they apply.** The rule's `pattern` was left out of the prompt, so the
+  model followed conditional rules all the time. For example, it sent a normal return to a person because of
+  the "three or more returns" rule. Prompts now say "ONLY WHEN: …" for each rule.
+- **The model misjudged the frequent-returner count.** The facts now state the result plainly
+  (`frequent_returner=YES` or `NO`), and the instructions say this check is already done.
+- **New memories were not found right away.** Atlas takes about 20 seconds to index a new memory, so an exact
+  repeat written in that time was saved twice. Memory now checks for the exact same text first.
+- **Five UI pages crashed when drawing tables.** The offline tests did not render the UI. A new test now
+  renders every page.
 
 ### Still to do
 
