@@ -22,7 +22,7 @@ This project now holds the work of four older projects:
 5. **API:** the FastAPI service is the one way in. The UI, MCP server, and commands all use the same code.
    The UI talks to the API over HTTP.
 6. **History:** we started fresh in this project, with new commits on top of the tag `pre-consolidation`.
-   - The other three projects will be deleted from GitHub.
+   - The other three projects were deleted from GitHub on Dec 25, 2026.
    - Full backups are saved as git bundles in the `_repo_backups/` folder next to this project. They keep every
      branch and tag. To restore one, run `git clone <name>.bundle`.
 
@@ -116,11 +116,11 @@ the right agent continues from where it stopped.
 | 7. Returns agent, feedback, questions, root causes | done |
 | 8. API, MCP server, UI, commands, Docker | done |
 | 9. Quality checks and docs | done |
-| 10. Delete the older projects from GitHub | waiting. Backups exist. The GitHub token needs one more permission: run `gh auth refresh -h github.com -s delete_repo`. |
+| 10. Delete the older projects from GitHub | done (Dec 25, 2026). Backups were checked against GitHub first. |
 
 ## Status
 
-All of the work is on the `consolidation` branch.
+All of the work is merged into `main` (pull request #1). CI passes on `main`.
 
 - **Offline checks pass:** 71 tests (including every UI page), the linter, and all three quality checks
   score 1.0 against `src/supply_chain_agent/evals/baseline.json`.
