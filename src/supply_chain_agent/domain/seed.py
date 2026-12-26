@@ -265,13 +265,15 @@ def operational_documents(settings: Settings) -> dict[str, list[tuple[dict, dict
     docs[C.PURCHASE_ORDERS] = [
         ({"realm_id": r, "po_id": po}, _scoped(settings, {
             "po_id": po, "product_id": pid, "dc_id": dc, "supplier_id": sid, "quantity": qty,
-            "unit_price": price, "total_cost": round(qty * price, 2), "status": "in_transit", "source": "seed",
+            "unit_price": price, "total_cost": round(qty * price, 2), "status": status, "source": "seed",
             "created_at": now - timedelta(days=age), "expected_at": now + timedelta(days=eta),
         }))
-        for po, pid, dc, sid, qty, price, age, eta in [
-            ("PO-7781", "NDC-1043", "DC-AZ", "SUP-ONC", 300, 78.0, 6, 3),
-            ("PO-8812", "COLD-2048", "DC-CA", "SUP-COLD", 240, 221.0, 5, 1),
-            ("PO-9120", "MED-3110", "DC-CA", "SUP-STER", 1200, 16.2, 4, 1),
+        for po, pid, dc, sid, qty, price, age, eta, status in [
+            ("PO-7781", "NDC-1043", "DC-AZ", "SUP-ONC", 300, 78.0, 6, 3, "in_transit"),
+            ("PO-8812", "COLD-2048", "DC-CA", "SUP-COLD", 240, 221.0, 5, 1, "in_transit"),
+            ("PO-9120", "MED-3110", "DC-CA", "SUP-STER", 1200, 16.2, 4, 1, "in_transit"),
+            # Supplier history behind mem-ep-reorder-med3017; outside the extractor's 30-day window.
+            ("PO-6604", "MED-3017", "DC-TX", "SUP-STER", 1800, 5.6, 45, -42, "received"),
         ]
     ]
 

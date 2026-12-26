@@ -42,6 +42,10 @@ KNOWLEDGE_SPEC = SearchSpec(KNOWLEDGE_VECTOR_INDEX, "text", KNOWLEDGE_TEXT_INDEX
 STATE_CHANGING = {"expedite", "carrier_switch", "reallocation", "standing_rule"}
 
 
+class ActionNoLongerValid(RuntimeError):
+    """An approved action no longer fits current data (e.g. stock moved while it waited)."""
+
+
 class ResolutionState(TypedDict, total=False):
     messages: Annotated[list, add_messages]
     turn_id: str
@@ -335,7 +339,13 @@ def build_graph(runtime: Runtime) -> Any:
             note = f"Rejected by {approval.get('decided_by', 'approver')}. No changes were made."
             return {"outcome": {"status": "rejected", "note": approval.get("note", "")},
                     "answer": f"{state.get('answer', '')}\n\n**{note}**", "messages": [AIMessage(note)]}
-        result = apply_action(p, approval)
+        try:
+            result = apply_action(p, approval)
+        except ActionNoLongerValid as exc:
+            runtime.approvals.mark_failed(approval["approval_id"], f"not carried out: {exc}")
+            note = f"Approved by {approval.get('decided_by')}, but not carried out: {exc}. Ask again for fresh options."
+            return {"outcome": {"status": "failed", "reason": str(exc)},
+                    "answer": f"{state.get('answer', '')}\n\n**{note}**", "messages": [AIMessage(note)]}
         runtime.approvals.mark_executed(approval["approval_id"], result)
         note = f"Approved by {approval.get('decided_by')}: {result['summary']}"
         return {"outcome": {"status": "executed", **result},
@@ -355,11 +365,25 @@ def build_graph(runtime: Runtime) -> Any:
             return {"summary": f"{p['shipment_id']} moved to {p['carrier_id']}", "shipment_id": p["shipment_id"]}
         if action == "reallocation":
             transfer_id = f"SH-TR-{approval['approval_id'][-6:].upper()}"
+            qty = int(p["quantity"])
+            source = {"realm_id": realm, "product_id": p["product_id"], "dc_id": p["from_dc"]}
 
             def txn(session: Any) -> None:
-                db[C.INVENTORY].update_one(
-                    {"realm_id": realm, "product_id": p["product_id"], "dc_id": p["from_dc"]},
-                    {"$inc": {"on_hand": -p["quantity"]}}, session=session)
+                if db[C.SHIPMENTS].find_one({"realm_id": realm, "shipment_id": transfer_id}, {"_id": 1},
+                                            session=session):
+                    return  # already applied by an earlier attempt
+                # Stock may have moved while the approval waited: re-check the surplus now, and guard the
+                # decrement itself so stock can never go below zero even without a transaction.
+                inv = db[C.INVENTORY].find_one(source, {"_id": 0}, session=session) or {}
+                surplus = tools.transfer_surplus(inv)
+                if qty > surplus:
+                    raise ActionNoLongerValid(f"{p['from_dc']} now has {int(inv.get('on_hand', 0))} units "
+                                              f"on hand, a surplus of {max(surplus, 0)}; {qty} requested")
+                moved = db[C.INVENTORY].update_one(
+                    {**source, "on_hand": {"$gte": qty}},
+                    {"$inc": {"on_hand": -qty}, "$set": {"updated_at": utcnow()}}, session=session)
+                if moved.matched_count == 0:
+                    raise ActionNoLongerValid(f"{p['from_dc']} no longer has {qty} units on hand")
                 db[C.INVENTORY].update_one(
                     {"realm_id": realm, "product_id": p["product_id"], "dc_id": p["to_dc"]},
                     {"$inc": {"on_order": p["quantity"]}}, session=session)
@@ -394,6 +418,7 @@ def build_graph(runtime: Runtime) -> Any:
                 f"Outcome: {outcome.get('status', 'pending')} {outcome.get('summary', '')}".strip(),
                 user_id=settings.user_id,
                 metadata={"product_id": p.get("product_id"), "outcome": outcome.get("status")},
+                key=f"{state.get('turn_id')}:episode",
             )
         if state.get("intent") == "memory" and any(w in state["question"].lower() for w in ("remember", "prefer")):
             runtime.memory.remember_safely(AGENT_ID, "semantic", state["question"], user_id=settings.user_id)

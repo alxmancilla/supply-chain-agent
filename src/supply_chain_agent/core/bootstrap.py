@@ -101,6 +101,16 @@ BTREE_INDEXES: dict[str, list[tuple[list[tuple[str, int]], dict[str, Any]]]] = {
 }
 
 
+# Last line of defence: the database refuses negative stock whatever the application code does.
+VALIDATORS: dict[str, dict[str, Any]] = {
+    C.INVENTORY: {"$jsonSchema": {
+        "bsonType": "object",
+        "required": ["realm_id", "product_id", "dc_id", "on_hand"],
+        "properties": {"on_hand": {"bsonType": ["int", "long", "double", "decimal"], "minimum": 0}},
+    }},
+}
+
+
 def ensure_collections(db: Database) -> list[str]:
     created = []
     try:
@@ -109,6 +119,12 @@ def ensure_collections(db: Database) -> list[str]:
         created.append(C.CONSUMPTION)
     except CollectionInvalid:
         pass
+    for name, validator in VALIDATORS.items():
+        try:
+            db.create_collection(name, validator=validator, validationLevel="strict", validationAction="error")
+            created.append(name)
+        except CollectionInvalid:
+            db.command("collMod", name, validator=validator, validationLevel="strict", validationAction="error")
     return created
 
 

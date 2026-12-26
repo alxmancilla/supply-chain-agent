@@ -47,13 +47,21 @@ def shipment_snapshot(db: Database, realm_id: str, shipment_id: str | None, prod
     }
 
 
+def transfer_surplus(inv: dict[str, Any]) -> int:
+    """Units above 14 days of supply. Without a known daily use nothing counts as surplus."""
+    daily = float(inv.get("daily_use") or 0)
+    if daily <= 0:
+        return 0
+    return int(float(inv.get("on_hand", 0)) - TRANSFER_SURPLUS_DAYS * daily)
+
+
 def transfer_options(inventory: list[dict[str, Any]], dest_dc: str | None) -> list[dict[str, Any]]:
     """DCs holding more than 14 days of supply can transfer the surplus (REDIST-NDC-1043 playbook)."""
     out = []
     for inv in inventory:
-        if inv["dc_id"] == dest_dc or not inv.get("daily_use"):
+        if inv["dc_id"] == dest_dc:
             continue
-        surplus = int(inv["on_hand"] - TRANSFER_SURPLUS_DAYS * inv["daily_use"])
+        surplus = transfer_surplus(inv)
         if surplus > 0:
             out.append({"from_dc": inv["dc_id"], "to_dc": dest_dc, "available_units": surplus,
                         "days_of_supply_at_source": inv.get("days_of_supply")})

@@ -10,6 +10,7 @@ START → assess_alert ─(gap ≤ 0)→ finalize → END
 
 import hashlib
 import json
+from collections.abc import Callable
 from datetime import timedelta
 from typing import Annotated, Any, TypedDict
 
@@ -44,7 +45,8 @@ GUARDRAILS = [
     f"quantity ≤ {tools.MAX_GAP_MULTIPLE}× max(gap, MOQ)",
     f"unit price within {tools.PRICE_TOLERANCE:.0%} of offer (normalized to offer)",
     "total cost computed deterministically",
-    "auto-approve only high confidence under the USD threshold",
+    "auto-approve only under the USD threshold, from a known supplier at a stable price, with full context",
+    "stock, supplier and price re-checked just before the order is written",
 ]
 
 log = structlog.get_logger()
@@ -108,11 +110,16 @@ def po_id_for(alert_id: str) -> str:
 
 
 def apply_purchase_order(runtime: Runtime, alert: dict[str, Any], order: dict[str, Any],
-                         approval: dict[str, Any], manifest: dict[str, Any]) -> dict[str, Any]:
+                         approval: dict[str, Any], manifest: dict[str, Any],
+                         recheck: Callable[[Any], dict[str, Any]] | None = None) -> dict[str, Any]:
     """Create the PO, raise ``on_order`` and close the alert in one transaction.
 
     Idempotent: the PO is an upsert keyed by (realm_id, alert_id) and ``on_order`` is only
     incremented when that upsert inserted, so a resume or re-run never double counts.
+
+    ``recheck(session)`` runs first inside the same transaction. If stock is now covered or a fact
+    changed, nothing is written and the result carries ``recheck``. A concurrent stock change on the
+    same inventory document makes the transaction retry, so the check runs again on fresh data.
     """
     db, settings, realm = runtime.db, runtime.settings, runtime.realm_id
     alert_id, now = alert["alert_id"], utcnow()
@@ -129,7 +136,13 @@ def apply_purchase_order(runtime: Runtime, alert: dict[str, Any], order: dict[st
         "created_at": now, "expected_at": now + timedelta(days=int(order.get("lead_time_days") or 0)),
     }
 
-    def txn(session: Any) -> bool:
+    def txn(session: Any) -> bool | dict[str, Any]:
+        existing = db[C.PURCHASE_ORDERS].find_one({"realm_id": realm, "alert_id": alert_id}, {"_id": 1},
+                                                  session=session)
+        if existing is None and recheck is not None:
+            checked = recheck(session)
+            if checked["covered"] or checked["reasons"]:
+                return checked
         result = db[C.PURCHASE_ORDERS].update_one(
             {"realm_id": realm, "alert_id": alert_id}, {"$setOnInsert": po_doc}, upsert=True, session=session)
         created = result.upserted_id is not None
@@ -146,6 +159,8 @@ def apply_purchase_order(runtime: Runtime, alert: dict[str, Any], order: dict[st
         return created
 
     created = run_transaction(runtime.client, settings.mongodb_transactions, txn)
+    if isinstance(created, dict):
+        return {"po": None, "created": False, "recheck": created}
     po = db[C.PURCHASE_ORDERS].find_one({"realm_id": realm, "alert_id": alert_id}, {"_id": 0, "context_manifest": 0})
     return {"po": po, "created": created}
 
@@ -215,6 +230,7 @@ def build_graph(runtime: Runtime) -> Any:
         ctx["recent"] = safe("short_term_memory", lambda: runtime.memory.recent_short_term(
             AGENT_ID, {"product_id": pid, "dc_id": dc}), [])
         ctx["procedures"] = safe("procedures", lambda: runtime.procedures.retrieve(AGENT_ID, query, 3), [])
+        ctx["history"] = safe("supplier_history", lambda: tools.supplier_history(db, realm, pid), None)
         update: dict[str, Any] = {"context": ctx, "degraded": degraded, "trace": ["gather_context"]}
         if not any(o["eligible"] for o in ctx["offers"]):
             update["escalation_reason"] = f"no eligible supplier offers {pid} ({category or 'unknown category'})"
@@ -301,7 +317,8 @@ def build_graph(runtime: Runtime) -> Any:
                 "coverage_gap": state["assessment"]["coverage_gap"]}
         errors = validate_recommendation(rec, vctx)
         order = None if errors else build_order(rec, vctx, state["assessment"]["expedite"])
-        decision = compute_order_decision(order["total_cost"], order["confidence"], settings) if order else None
+        decision = compute_order_decision(order, settings, history=ctx.get("history"),
+                                          degraded=list(state.get("degraded") or [])) if order else None
         update: dict[str, Any] = {"validation_errors": errors, "order": order, "decision": decision,
                                   "trace": ["validate"]}
         if errors:
@@ -318,7 +335,10 @@ def build_graph(runtime: Runtime) -> Any:
         order, alert, decision = state["order"] or {}, state["alert"], state["decision"] or {}
         thread_id = thread_id_of(config)
         req = ApprovalRequest(
-            approval_id=approval_id_for(AGENT_ID, alert["alert_id"], int(alert.get("rejection_count", 0))),
+            # One approval per run: claimed_at changes on every claim, so a requeued alert never reuses
+            # an approval that was already rejected, expired or failed.
+            approval_id=approval_id_for(AGENT_ID, alert["alert_id"], int(alert.get("rejection_count", 0)),
+                                        alert.get("claimed_at")),
             agent_id=AGENT_ID,
             kind="purchase_order",
             title=f"PO {order['quantity']:,} × {alert['product_id']} → {alert['dc_id']} from {order['supplier_name']}",
@@ -346,13 +366,37 @@ def build_graph(runtime: Runtime) -> Any:
                         "recommendation": state.get("recommendation"), "order": order,
                         "decision": state.get("decision"), "approval_id": approval.get("approval_id"),
                         "attempts": state.get("attempts")}
-            result = apply_purchase_order(runtime, alert, order, approval, manifest)
+            category = state.get("context", {}).get("category", "")
+            result = apply_purchase_order(
+                runtime, alert, order, approval, manifest,
+                recheck=lambda session: tools.recheck_order(db, realm, alert, order, category, session))
+            if result.get("recheck"):
+                return {**order_superseded(alert["alert_id"], approval, result["recheck"]),
+                        "trace": ["apply_order"]}
             po = result["po"] or {}
             runtime.approvals.mark_executed(approval["approval_id"], {"po_id": po.get("po_id"),
                                                                       "created": result["created"]})
             return {"po": po, "manifest": manifest, "trace": ["apply_order"],
                     "outcome": {"status": "processed", "po_id": po.get("po_id"), "created": result["created"]}}
         return {**requeue_after_rejection(alert["alert_id"], approval), "trace": ["apply_order"]}
+
+    def order_superseded(alert_id: str, approval: dict[str, Any], checked: dict[str, Any]) -> dict[str, Any]:
+        """The approved order no longer fits current data: write nothing and say why."""
+        reason = "; ".join(checked["reasons"])
+        runtime.approvals.mark_failed(approval["approval_id"], f"not ordered: {reason}")
+        now = utcnow()
+        if checked["covered"]:
+            db[C.REORDER_ALERTS].update_one(
+                {"realm_id": realm, "alert_id": alert_id, "status": {"$ne": "processed"}},
+                {"$set": {"status": "processed", "resolution": "covered", "processed_at": now, "updated_at": now},
+                 "$push": {"events": event("processed", AGENT_ID, f"approved order not placed: {reason}")}})
+            return {"outcome": {"status": "covered", "note": reason}}
+        # Facts changed: run again on fresh data, which goes through the approval policy from the start.
+        db[C.REORDER_ALERTS].update_one(
+            {"realm_id": realm, "alert_id": alert_id, "status": {"$ne": "processed"}},
+            {"$set": {"status": "pending", "updated_at": now},
+             "$push": {"events": event("pending", AGENT_ID, f"approved order not placed: {reason}")}})
+        return {"outcome": {"status": "superseded", "note": reason}}
 
     def requeue_after_rejection(alert_id: str, approval: dict[str, Any]) -> dict[str, Any]:
         current = db[C.REORDER_ALERTS].find_one({"realm_id": realm, "alert_id": alert_id}, {"_id": 0}) or {}
@@ -379,9 +423,10 @@ def build_graph(runtime: Runtime) -> Any:
     def write_memories(state: ReorderState) -> dict[str, Any]:
         order, approval, alert = state.get("order") or {}, state.get("approval") or {}, state["alert"]
         outcome = state.get("outcome") or {}
-        if not order or not approval:
+        if not order or not approval or outcome.get("status") in {"covered", "superseded"}:
             return {"trace": ["write_memories"]}
         approved = outcome.get("status") == "processed"
+        key = approval.get("approval_id")
         by, note = approval.get("decided_by", "approver"), approval.get("note", "")
         pid, dc, sid = alert["product_id"], alert["dc_id"], order["supplier_id"]
         meta = {"product_id": pid, "dc_id": dc, "supplier_id": sid, "decision": "approved" if approved else "rejected"}
@@ -390,7 +435,7 @@ def build_graph(runtime: Runtime) -> Any:
         runtime.memory.remember_safely(
             AGENT_ID, "short_term",
             f"{'Approved' if approved else 'Rejected'} by {by}: {what}." + (f" Note: {note}" if note else ""),
-            metadata=meta)
+            metadata=meta, key=key)
         if approved:
             how = "auto-approved by policy" if by == "policy" else f"approved by {by}"
             episode = (f"Reorder {pid} at {dc}: ordered {order['quantity']:,} units from {order['supplier_name']} "
@@ -399,9 +444,9 @@ def build_graph(runtime: Runtime) -> Any:
             episode = (f"Reorder {pid} at {dc}: draft of {order['quantity']:,} units from {order['supplier_name']} "
                        f"({sid}) was rejected by {by}" + (f": {note}" if note else ".") )
         runtime.memory.remember_safely(AGENT_ID, "episodic", episode,
-                                       metadata={**meta, "outcome": "approved" if approved else "rejected"})
+                                       metadata={**meta, "outcome": "approved" if approved else "rejected"}, key=key)
         if by != "policy" and order.get("applied_rule_ids"):
-            runtime.procedures.reward(order["applied_rule_ids"], 0.5 if approved else -0.5)
+            runtime.procedures.reward(order["applied_rule_ids"], 0.5 if approved else -0.5, key=key)
         return {"trace": ["write_memories"]}
 
     @node("escalate")

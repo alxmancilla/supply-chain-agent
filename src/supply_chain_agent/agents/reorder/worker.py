@@ -5,6 +5,8 @@
   down is missed. Every alert goes through the atomic claim, so several workers can run at once.
 * A stale/expired resume token (codes 260, 286) is cleared and the stream restarted.
 * Deployments without change streams (standalone mongod, tests) fall back to polling.
+* Maintenance also expires overdue approvals (for every agent) and finishes runs that crashed
+  after a person decided.
 """
 
 import threading
@@ -15,6 +17,7 @@ from uuid import uuid4
 import structlog
 from pymongo.errors import OperationFailure, PyMongoError
 
+from supply_chain_agent import services
 from supply_chain_agent.agents.reorder import service
 from supply_chain_agent.core.db import C
 from supply_chain_agent.core.runtime import Runtime
@@ -82,6 +85,12 @@ def _maintenance(runtime: Runtime) -> None:
             log.info("memory_retry", **stats)
     except PyMongoError:
         log.exception("reorder_maintenance_failed")
+    try:
+        approvals = services.approval_maintenance(runtime)
+        if any(approvals.values()):
+            log.info("approval_maintenance", **approvals)
+    except Exception:
+        log.exception("approval_maintenance_failed")
 
 
 def _watch(runtime: Runtime, stop: threading.Event, worker_id: str) -> None:

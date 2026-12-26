@@ -115,3 +115,59 @@ def test_retrieval_failure_degrades_instead_of_failing(runtime, use):
     turn = service.chat(runtime, "t6", "SH-1043 is late, what do you recommend?")
     assert turn.status == "completed"
     assert "retrieve_memories:RuntimeError" in turn.degraded
+
+
+TRANSFER = {
+    "action": "reallocation", "product_id": "NDC-1043", "from_dc": "DC-TX", "to_dc": "DC-AZ", "quantity": 150,
+    "rationale": "DC-TX holds more than 14 days of supply; transfer per REDIST-NDC-1043.",
+    "source_ids": ["REDIST-NDC-1043"],
+}
+
+
+def stock(runtime, dc_id):
+    return runtime.db[C.INVENTORY].find_one({"product_id": "NDC-1043", "dc_id": dc_id})
+
+
+def test_transfer_moves_stock_once_after_approval(runtime, use):
+    use(responder(TRANSFER))
+    turn = service.chat(runtime, "t7", "SH-1043 is late. Can we transfer stock from DC-TX?")
+    assert turn.status == "awaiting_approval" and turn.approval["kind"] == "reallocation"
+    done = service.resume(runtime, "t7", ApprovalDecision(approved=True, decided_by="ops.director"))
+    assert done.data["outcome"]["status"] == "executed"
+    assert stock(runtime, "DC-TX")["on_hand"] == 620 - 150
+    assert stock(runtime, "DC-AZ")["on_order"] == 300 + 150
+    assert runtime.approvals.get(turn.approval["approval_id"])["status"] == "executed"
+
+
+def test_transfer_is_refused_when_stock_fell_while_waiting(runtime, use):
+    use(responder({**TRANSFER, "quantity": 100}))
+    turn = service.chat(runtime, "t8", "SH-1043 is late. Can we transfer stock from DC-TX?")
+    assert turn.status == "awaiting_approval"
+    runtime.db[C.INVENTORY].update_one({"product_id": "NDC-1043", "dc_id": "DC-TX"}, {"$set": {"on_hand": 30}})
+    done = service.resume(runtime, "t8", ApprovalDecision(approved=True, decided_by="ops.director"))
+    assert done.data["outcome"]["status"] == "failed"
+    assert "DC-TX now has 30 units on hand" in done.data["outcome"]["reason"]
+    assert stock(runtime, "DC-TX")["on_hand"] == 30  # never negative
+    assert stock(runtime, "DC-AZ")["on_order"] == 300
+    assert runtime.db[C.SHIPMENTS].count_documents({"type": "transfer"}) == 0
+    approval = runtime.approvals.get(turn.approval["approval_id"])
+    assert approval["status"] == "failed" and "30 units" in approval["result"]["reason"]
+
+
+def test_late_approval_cannot_activate_a_rejected_rule(runtime):
+    from supply_chain_agent import services
+
+    rule = runtime.procedures.propose("reorder", "Prefer SUP-STER for MED-0084 at DC-TX.", source="extractor")
+    approval_id = rule["approval_id"]
+    stale = runtime.approvals.get(approval_id)  # a second request read the approval while it was pending
+    services.decide_approval(runtime, approval_id, ApprovalDecision(approved=False, decided_by="alice"))
+
+    real_get = runtime.approvals.get
+    calls = iter([stale])
+    runtime.approvals.get = lambda aid: next(calls, None) or real_get(aid)
+    with pytest.raises(services.ConflictError, match="already rejected"):
+        services.decide_approval(runtime, approval_id, ApprovalDecision(approved=True, decided_by="bob"))
+    runtime.approvals.get = real_get
+    assert runtime.procedures.get(rule["rule_id"])["status"] == "rejected"
+    stored = runtime.approvals.get(approval_id)
+    assert stored["status"] == "rejected" and stored["decided_by"] == "alice"

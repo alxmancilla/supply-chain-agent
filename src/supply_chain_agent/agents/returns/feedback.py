@@ -29,14 +29,17 @@ def record_feedback(runtime: Runtime, return_id: str, req: FeedbackRequest) -> d
     if doc is None:
         raise LookupError(f"return {return_id!r} not found")
     previous = doc.get("outcome")
-    db[C.RETURNS].update_one(query, {
+    # Only the request that actually changes the outcome rewards rules; a concurrent duplicate matches nothing.
+    changed = db[C.RETURNS].update_one({**query, "outcome": {"$ne": req.outcome}}, {
         "$set": {"outcome": req.outcome, "outcome_notes": req.notes, "feedback_at": utcnow(), "updated_at": utcnow()},
         "$push": {"events": event("feedback", "human", f"{req.outcome}: {req.notes}".strip(": "))},
-    })
+    }).modified_count == 1
+    if not changed:
+        db[C.RETURNS].update_one(query, {"$set": {"outcome_notes": req.notes, "updated_at": utcnow()}})
 
     rule_ids = list(doc.get("applied_rule_ids") or [])
     delta = REWARD if req.outcome == "correct" else -REWARD
-    rewarded = runtime.procedures.reward(rule_ids, delta) if previous != req.outcome else 0
+    rewarded = runtime.procedures.reward(rule_ids, delta) if changed else 0
     summary: dict[str, Any] = {
         "return_id": return_id, "outcome": req.outcome, "previous_outcome": previous,
         "rewarded_rule_ids": rule_ids if rewarded else [], "reward_delta": delta if rewarded else 0.0,

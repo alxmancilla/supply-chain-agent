@@ -40,6 +40,8 @@ def summarize(state: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         answer = f"{outcome.get('po_id')}: {what}, {how}."
     elif status == "covered":
         answer = f"No order needed for {target}: {outcome.get('note', 'covered')}."
+    elif status == "superseded":
+        answer = f"Approved order {what} was not placed because {outcome.get('note')}; alert requeued."
     elif status == "requeued":
         answer = (f"Draft {what} rejected by {approval.get('decided_by', 'approver')}; alert requeued "
                   f"(rejection {outcome.get('rejection_count')}).")
@@ -156,6 +158,18 @@ def resume(runtime: Runtime, thread_id: str, decision: ApprovalDecision) -> Turn
         raise LookupError(f"alert {alert_id!r} not found")
     with runtime.locks.hold(_lock_key(alert)):
         return resume_turn(runtime, AGENT_ID, graph(runtime), thread_id, decision, summarize)
+
+
+def release_expired(runtime: Runtime, approval: dict[str, Any]) -> None:
+    """An approval expired: escalate its alert so a planner sees it and new alerts can open for the item."""
+    alert_id = (approval.get("payload") or {}).get("alert_id")
+    if alert_id:
+        reason = f"approval {approval['approval_id']} expired without a decision"
+        _alerts(runtime).update_one(
+            {"realm_id": runtime.realm_id, "alert_id": alert_id, "status": "awaiting_approval",
+             "approval_id": approval["approval_id"]},
+            {"$set": {"status": "escalated", "escalation_reason": reason, "updated_at": utcnow()},
+             "$push": {"events": event("escalated", "system", reason)}})
 
 
 def requeue_alert(runtime: Runtime, alert_id: str, actor: str = "planner") -> dict[str, Any] | None:

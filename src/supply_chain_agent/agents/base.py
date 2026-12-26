@@ -60,9 +60,29 @@ def run_turn(runtime: Runtime, agent_id: str, graph: Any, thread_id: str, payloa
     return turn
 
 
+class ThreadNotWaiting(LookupError):
+    """The thread has no pending work: it finished, or its saved progress expired."""
+
+
+def waiting_approval_id(state: Any) -> str | None:
+    """The approval a thread is paused on, or that its unfinished run belongs to (after a crash)."""
+    for task in getattr(state, "tasks", ()) or ():
+        for intr in getattr(task, "interrupts", ()) or ():
+            value = getattr(intr, "value", None)
+            if isinstance(value, dict) and value.get("approval_id"):
+                return str(value["approval_id"])
+    return ((getattr(state, "values", None) or {}).get("approval") or {}).get("approval_id")
+
+
+def _interrupted(state: Any) -> bool:
+    return any(getattr(t, "interrupts", None) for t in getattr(state, "tasks", ()) or ())
+
+
 def resume_turn(runtime: Runtime, agent_id: str, graph: Any, thread_id: str, decision: ApprovalDecision,
                 summarize: Summarizer) -> TurnResult:
+    """Deliver a decision to a paused thread, or finish a run that crashed after the decision."""
     state = graph.get_state(config_for(thread_id))
     if not state.next:
-        raise LookupError(f"thread {thread_id!r} of agent {agent_id!r} is not waiting for approval")
-    return run_turn(runtime, agent_id, graph, thread_id, Command(resume=decision.model_dump()), summarize)
+        raise ThreadNotWaiting(f"thread {thread_id!r} of agent {agent_id!r} is not waiting for approval")
+    payload = Command(resume=decision.model_dump()) if _interrupted(state) else None
+    return run_turn(runtime, agent_id, graph, thread_id, payload, summarize)

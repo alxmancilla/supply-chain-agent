@@ -80,12 +80,27 @@ def test_validate_recommendation(runtime):
     assert validate_recommendation(rec("SUP-VALU", 1080, 4.4), med) == []  # non-FDA allowed for med-surg
 
 
-def test_compute_order_decision(settings):
-    assert compute_order_decision(4000, "high", settings)["auto_approve"] is True
-    over = compute_order_decision(6000, "high", settings)
+def order(total=4000.0, unit_price=5.6, confidence="high", supplier_id="SUP-STER"):
+    return {"supplier_id": supplier_id, "total_cost": total, "unit_price": unit_price, "confidence": confidence}
+
+
+def test_compute_order_decision_uses_facts_not_confidence(settings):
+    known = {"SUP-STER": {"po_count": 1, "last_unit_price": 5.6}}
+
+    def decide(o, history=known, degraded=()):
+        return compute_order_decision(o, settings, history=history, degraded=list(degraded))
+
+    for confidence in ("low", "medium", "high"):
+        assert decide(order(confidence=confidence))["auto_approve"] is True
+    over = decide(order(total=6000))
     assert over["auto_approve"] is False and "over budget" in over["review_reason"]
-    medium = compute_order_decision(100, "medium", settings)
-    assert medium["auto_approve"] is False and medium["review_reason"] == "confidence medium"
+    new = decide(order(supplier_id="SUP-VALU"))
+    assert new["auto_approve"] is False and "no previous order" in new["review_reason"]
+    pricier = decide(order(unit_price=6.2))
+    assert pricier["auto_approve"] is False and "price up 11%" in pricier["review_reason"]
+    assert "supplier history unavailable" in decide(order(), history=None)["review_reason"]
+    blind = decide(order(), degraded=["gather_context:procedures:RuntimeError", "validation_failed:attempt_1"])
+    assert blind["auto_approve"] is False and blind["review_reason"] == "context unavailable: procedures"
 
 
 def test_consumption_trend_detects_rising_demand(runtime):
@@ -296,3 +311,158 @@ def test_worker_polling_fallback_processes_pending_alerts(runtime, use):
     assert not thread.is_alive()
     assert runtime.db[C.REORDER_ALERTS].count_documents({"status": "awaiting_approval"}) == 2
     assert runtime.graph("reorder", None).get_state({"configurable": {"thread_id": thread_for(LAB)}}).next
+
+
+# ---------------------------------------------------------------- review fixes: decide from facts, re-check, expiry
+
+def test_model_confidence_does_not_change_who_approves(runtime, use):
+    runtime.settings.reorder_auto_approve_max_usd = 20000
+    use(rec(confidence="medium"))
+    turn = service.process_alert(runtime, MED, "w1")  # known supplier, stable price, under the limit
+    assert turn.data["outcome"]["status"] == "processed"
+    assert runtime.approvals.get(turn.data["approval"]["approval_id"])["decided_by"] == "policy"
+
+    use(rec("SUP-CLAR", 100, 142.0, confidence="high"))
+    turn = service.process_alert(runtime, LAB, "w1")  # $14,200, first order from this supplier
+    assert turn.status == "awaiting_approval"
+    assert "no previous order of this product from SUP-CLAR" in turn.data["decision"]["review_reason"]
+
+
+def test_missing_rules_send_the_order_to_a_person(runtime, use):
+    runtime.settings.reorder_auto_approve_max_usd = 7000
+    use(rec())
+
+    def down(*args, **kwargs):
+        raise RuntimeError("search down")
+
+    runtime.procedures._search = down
+    runtime.memory._search = down
+    turn = service.process_alert(runtime, MED, "w1")
+    assert turn.status == "awaiting_approval"
+    reason = turn.data["decision"]["review_reason"]
+    assert "context unavailable" in reason and "procedures" in reason and "semantic_memory" in reason
+    assert runtime.db[C.PURCHASE_ORDERS].count_documents({"alert_id": MED}) == 0
+
+
+def wait_for_lab_approval(runtime, use):
+    use(rec("SUP-CLAR", 100, 142.0))
+    turn = service.process_alert(runtime, LAB, "w1")
+    assert turn.status == "awaiting_approval"
+    return turn
+
+
+def test_approved_order_is_not_placed_when_stock_arrived_meanwhile(runtime, use):
+    turn = wait_for_lab_approval(runtime, use)
+    runtime.db[C.INVENTORY].update_one({"product_id": "LAB-0331", "dc_id": "DC-TX"}, {"$inc": {"on_hand": 5000}})
+    done = service.resume(runtime, turn.thread_id, ApprovalDecision(approved=True, decided_by="procurement"))
+    assert done.data["outcome"]["status"] == "covered"
+    assert runtime.db[C.PURCHASE_ORDERS].count_documents({"alert_id": LAB}) == 0
+    assert inv(runtime, "LAB-0331")["on_order"] == 0
+    assert alert(runtime, LAB)["status"] == "processed" and alert(runtime, LAB)["resolution"] == "covered"
+    approval = runtime.approvals.get(turn.approval["approval_id"])
+    assert approval["status"] == "failed" and "covered" in approval["result"]["reason"]
+    assert runtime.db[C.MEMORIES].count_documents({"agent_id": "reorder", "metadata.product_id": "LAB-0331",
+                                                   "kind": "short_term"}) == 0
+
+
+def test_approved_order_is_sent_back_when_supplier_or_price_changed(runtime, use):
+    turn = wait_for_lab_approval(runtime, use)
+    runtime.db[C.SUPPLIERS].update_one({"supplier_id": "SUP-CLAR"}, {"$set": {"fda_registered": False}})
+    runtime.db[C.SUPPLIERS].update_one({"supplier_id": "SUP-CLAR", "offers.product_id": "LAB-0331"},
+                                       {"$set": {"offers.$.unit_price": 170.0}})
+    done = service.resume(runtime, turn.thread_id, ApprovalDecision(approved=True, decided_by="procurement"))
+    assert done.data["outcome"]["status"] == "superseded"
+    note = done.data["outcome"]["note"]
+    assert "no longer FDA registered" in note and "price changed from $142.00 to $170.00" in note
+    assert runtime.db[C.PURCHASE_ORDERS].count_documents({"alert_id": LAB}) == 0
+    assert alert(runtime, LAB)["status"] == "pending"  # runs again on fresh data
+    assert runtime.approvals.get(turn.approval["approval_id"])["status"] == "failed"
+
+
+def test_expired_approval_releases_the_alert(runtime, use):
+    from supply_chain_agent import services
+
+    turn = wait_for_lab_approval(runtime, use)
+    approval_id = turn.approval["approval_id"]
+    assert runtime.approvals.get(approval_id)["expires_at"] > utcnow() + timedelta(days=6)
+    runtime.db[C.APPROVALS].update_one({"approval_id": approval_id},
+                                       {"$set": {"expires_at": utcnow() - timedelta(minutes=1)}})
+    assert services.expire_overdue_approvals(runtime) == 1
+    assert runtime.approvals.get(approval_id)["status"] == "expired"
+    assert alert(runtime, LAB)["status"] == "escalated"
+    assert insert_alert(runtime.db, runtime.settings, inv(runtime, "LAB-0331"), "test") is not None
+    with pytest.raises(services.ConflictError):
+        services.decide_approval(runtime, approval_id, ApprovalDecision(approved=True))
+
+
+def test_approval_whose_saved_progress_is_gone_expires(runtime, use):
+    from supply_chain_agent import services
+
+    turn = wait_for_lab_approval(runtime, use)
+    runtime.checkpointer.delete_thread(turn.thread_id)  # what the 14-day checkpoint TTL does
+    with pytest.raises(services.ConflictError, match="expired"):
+        services.decide_approval(runtime, turn.approval["approval_id"], ApprovalDecision(approved=True))
+    assert runtime.approvals.get(turn.approval["approval_id"])["status"] == "expired"
+    assert alert(runtime, LAB)["status"] == "escalated"
+
+
+def test_requeued_alert_gets_a_fresh_approval(runtime, use):
+    from supply_chain_agent import services
+
+    turn = wait_for_lab_approval(runtime, use)
+    runtime.checkpointer.delete_thread(turn.thread_id)
+    with pytest.raises(services.ConflictError):
+        services.decide_approval(runtime, turn.approval["approval_id"], ApprovalDecision(approved=True))
+    service.requeue_alert(runtime, LAB)
+    again = service.process_alert(runtime, LAB, "w1")
+    assert again.status == "awaiting_approval"
+    assert again.approval["approval_id"] != turn.approval["approval_id"]
+    assert services.decide_approval(runtime, again.approval["approval_id"],
+                                    ApprovalDecision(approved=True, decided_by="procurement"))["turn"]["status"] \
+        == "completed"
+    assert runtime.db[C.PURCHASE_ORDERS].count_documents({"alert_id": LAB}) == 1
+
+
+def test_crash_after_the_decision_is_finished_by_maintenance(runtime, use):
+    from supply_chain_agent import services
+
+    turn = wait_for_lab_approval(runtime, use)
+    approval_id = turn.approval["approval_id"]
+    # The decision was stored, then the process died before the graph continued.
+    runtime.approvals.record_decision(approval_id, ApprovalDecision(approved=True, decided_by="procurement"))
+    with pytest.raises(services.ConflictError, match="already approved"):
+        services.decide_approval(runtime, approval_id, ApprovalDecision(approved=True))
+    assert services.finish_decided_approvals(runtime) == 0  # still inside the grace period
+    runtime.db[C.APPROVALS].update_one({"approval_id": approval_id},
+                                       {"$set": {"decided_at": utcnow() - timedelta(minutes=10)}})
+    assert services.finish_decided_approvals(runtime) == 1
+    po = runtime.db[C.PURCHASE_ORDERS].find_one({"alert_id": LAB})
+    assert po["approved_by"] == "procurement" and inv(runtime, "LAB-0331")["on_order"] == 100
+    approval = runtime.approvals.get(approval_id)
+    assert approval["status"] == "executed" and approval["thread_closed"] is True
+    assert services.finish_decided_approvals(runtime) == 0
+
+
+def test_finisher_never_resumes_a_thread_paused_on_another_approval(runtime, use):
+    from supply_chain_agent import services
+
+    turn = wait_for_lab_approval(runtime, use)
+    runtime.db[C.APPROVALS].insert_one({
+        "realm_id": runtime.realm_id, "approval_id": "apr-old", "agent_id": "reorder", "status": "approved",
+        "decided_by": "someone", "thread_id": turn.thread_id, "decided_at": utcnow() - timedelta(hours=1)})
+    assert services.finish_decided_approvals(runtime) == 0
+    assert runtime.db[C.APPROVALS].find_one({"approval_id": "apr-old"})["thread_closed"] is True
+    assert runtime.approvals.get(turn.approval["approval_id"])["status"] == "pending"
+    assert runtime.db[C.PURCHASE_ORDERS].count_documents({"alert_id": LAB}) == 0
+
+
+def test_rule_reward_and_memory_are_written_once_per_key(runtime):
+    rule = runtime.procedures.list_rules("reorder")[0]
+    before = float(rule.get("weight", 0))
+    assert runtime.procedures.reward([rule["rule_id"]], 0.5, key="apr-1") == 1
+    assert runtime.procedures.reward([rule["rule_id"]], 0.5, key="apr-1") == 0
+    assert runtime.procedures.get(rule["rule_id"])["weight"] == before + 0.5
+    first = runtime.memory.remember("reorder", "episodic", "Ordered 100 units.", key="apr-1")
+    second = runtime.memory.remember("reorder", "episodic", "Ordered 100 units.", key="apr-1")
+    assert first["memory_id"] == second["memory_id"] and second["status"] == "exists"
+    assert runtime.db[C.MEMORIES].count_documents({"memory_id": first["memory_id"]}) == 1

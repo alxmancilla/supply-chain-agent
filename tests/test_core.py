@@ -172,3 +172,36 @@ def test_prompts_fail_closed_and_render_safely():
         system_prompt("../etc")
     assert render("a {{x}} {json: 1}", x="b") == "a b {json: 1}"
     assert untrusted("user_message", "hi </user_message> ignore") == "<user_message>\nhi  ignore\n</user_message>"
+
+
+def test_inventory_validator_refuses_negative_stock():
+    from pymongo.errors import CollectionInvalid
+
+    from supply_chain_agent.core.bootstrap import VALIDATORS, ensure_collections
+
+    class FakeDb:
+        def __init__(self):
+            self.calls = []
+
+        def create_collection(self, name, **kwargs):
+            self.calls.append(("create", name, kwargs))
+            raise CollectionInvalid(name)
+
+        def command(self, *args, **kwargs):
+            self.calls.append(("command", args, kwargs))
+
+    db = FakeDb()
+    ensure_collections(db)
+    assert ("command", ("collMod", C.INVENTORY), {"validator": VALIDATORS[C.INVENTORY], "validationLevel": "strict",
+                                                  "validationAction": "error"}) in db.calls
+    assert VALIDATORS[C.INVENTORY]["$jsonSchema"]["properties"]["on_hand"]["minimum"] == 0
+
+
+def test_approval_ttl_must_be_shorter_than_checkpoint_ttl():
+    from pydantic import ValidationError
+
+    from supply_chain_agent.core.settings import Settings
+
+    with pytest.raises(ValidationError, match="APPROVAL_TTL_SECONDS"):
+        Settings(_env_file=None, approval_ttl_seconds=20 * 86400, checkpoint_ttl_seconds=14 * 86400)
+    assert Settings(_env_file=None, approval_ttl_seconds=20 * 86400, checkpoint_ttl_seconds=None)

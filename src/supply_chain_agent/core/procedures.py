@@ -28,6 +28,7 @@ PROCEDURE_SPEC = retrieval.SearchSpec(
 )
 
 GLOBAL_AGENT = "*"
+REWARD_KEYS_KEPT = 200
 
 
 def rule_id_for(agent_id: str, rule: str) -> str:
@@ -130,17 +131,23 @@ class ProcedureStore:
             doc["approval_id"] = approval["approval_id"]
         return doc
 
-    def set_status(self, rule_id: str, status: Literal["active", "rejected", "retired"], by: str) -> dict | None:
-        self.coll.update_one(self._q(rule_id), {"$set": {"status": status, "status_by": by, "updated_at": utcnow()}})
+    def set_status(self, rule_id: str, status: Literal["active", "rejected", "retired"], by: str,
+                   expected: tuple[str, ...] | None = None) -> dict | None:
+        """Change a rule's status; with ``expected``, only from one of those statuses."""
+        query = {**self._q(rule_id), **({"status": {"$in": list(expected)}} if expected else {})}
+        self.coll.update_one(query, {"$set": {"status": status, "status_by": by, "updated_at": utcnow()}})
         return self.get(rule_id)
 
-    def reward(self, rule_ids: list[str], delta: float) -> int:
+    def reward(self, rule_ids: list[str], delta: float, key: str | None = None) -> int:
+        """Adjust rule weights. With ``key`` (e.g. the approval id), a retry never applies the same reward twice."""
         if not rule_ids:
             return 0
-        result = self.coll.update_many(
-            {"realm_id": self.settings.realm_id, "rule_id": {"$in": rule_ids}},
-            {"$inc": {"weight": delta, "applied_count": 1}, "$set": {"updated_at": utcnow()}},
-        )
+        query: dict[str, Any] = {"realm_id": self.settings.realm_id, "rule_id": {"$in": rule_ids}}
+        update: dict[str, Any] = {"$inc": {"weight": delta, "applied_count": 1}, "$set": {"updated_at": utcnow()}}
+        if key:
+            query["reward_keys"] = {"$ne": key}
+            update["$push"] = {"reward_keys": {"$each": [key], "$slice": -REWARD_KEYS_KEPT}}
+        result = self.coll.update_many(query, update)
         return result.modified_count
 
 

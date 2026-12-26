@@ -9,6 +9,7 @@ Embeddings are produced by Atlas (``autoEmbed``) — dedup compares the new text
 documents using the ``$vectorSearch`` score, so no vectors ever leave the database.
 """
 
+import hashlib
 from collections.abc import Callable
 from datetime import timedelta
 from typing import Any, Literal
@@ -63,7 +64,9 @@ class MemoryStore:
         return result.hits
 
     def remember(self, agent_id: str, kind: MemoryKind, content: str, *, user_id: str | None = None,
-                 metadata: dict[str, Any] | None = None, dedup: bool = True) -> dict[str, Any]:
+                 metadata: dict[str, Any] | None = None, dedup: bool = True,
+                 key: str | None = None) -> dict[str, Any]:
+        """Store a memory. With ``key`` (e.g. the approval id), a retry stores it at most once."""
         content = content.strip()
         if not content:
             raise ValueError("memory content is empty")
@@ -81,8 +84,12 @@ class MemoryStore:
                     {"$inc": {"seen_count": 1}, "$set": {"last_seen_at": now}},
                 )
                 return {"memory_id": memory_id, "status": "deduplicated"}
+        memory_id = f"mem-{uuid4().hex[:12]}"
+        if key:
+            digest = hashlib.sha1(f"{self.settings.realm_id}|{agent_id}|{kind}|{key}".encode()).hexdigest()
+            memory_id = f"mem-{digest[:12]}"
         doc: dict[str, Any] = {
-            "memory_id": f"mem-{uuid4().hex[:12]}",
+            "memory_id": memory_id,
             "realm_id": self.settings.realm_id,
             "agent_id": agent_id,
             "user_id": user_id,
@@ -95,6 +102,10 @@ class MemoryStore:
         }
         if kind == "short_term":
             doc["expires_at"] = now + timedelta(seconds=self.settings.short_term_memory_ttl_seconds)
+        if key:
+            result = self.coll.update_one({"realm_id": self.settings.realm_id, "memory_id": memory_id},
+                                          {"$setOnInsert": doc}, upsert=True)
+            return {"memory_id": memory_id, "status": "stored" if result.upserted_id is not None else "exists"}
         self.coll.insert_one(doc)
         return {"memory_id": doc["memory_id"], "status": "stored"}
 

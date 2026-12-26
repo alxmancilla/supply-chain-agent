@@ -95,7 +95,7 @@ a person approves it. This stops harmful text from sneaking into the agents' ins
 ## What you need
 
 - Python 3.12 or newer, and [uv](https://docs.astral.sh/uv/).
-- A **dedicated MongoDB Atlas cluster with MongoDB 8.x**. Turn on Atlas AI automatic embeddings and
+- A **dedicated MongoDB Atlas cluster with MongoDB 9.0** (`$rerank` needs 9.0). Turn on Atlas AI automatic embeddings and
   reranking for the project. The demo creates **6 search indexes**. This is more than the free tier allows.
   If some search features are missing, the agents use simpler searches and note it in `degraded`.
 - An AI model endpoint that works like the OpenAI API.
@@ -134,7 +134,8 @@ Put settings in environment variables or in `.env`. [.env.example](.env.example)
 | `ATLAS_EMBEDDING_MODEL`, `ATLAS_RERANK_MODEL` | `voyage-4`, `rerank-2.5-lite` | Atlas AI models for search |
 | `ATLAS_HYBRID_ENABLED`, `ATLAS_NATIVE_RERANK_ENABLED` | `true`, `true` | Turn search features on or off |
 | `RESOLUTION_AUTO_APPROVE_MAX_USD` | `0` | Resolution actions at or below this cost need no approval. 0 means always ask. |
-| `REORDER_AUTO_APPROVE_MAX_USD` | `5000` | Orders at or below this cost are approved on their own, if the agent is confident |
+| `APPROVAL_TTL_SECONDS` | `604800` (7 days) | An approval nobody decides in this time expires, and its reorder alert goes to a person. Must be shorter than `CHECKPOINT_TTL_SECONDS`. |
+| `REORDER_AUTO_APPROVE_MAX_USD` | `5000` | Orders at or below this cost are approved on their own, but only from a supplier that has supplied the product before, at a price no more than 5% above the last order, and with every context source read. The model's confidence never decides this. |
 | `REORDER_MAX_REJECTIONS` | `3` | After this many rejections, an alert goes to a person |
 | `CONTEXT_TOKEN_BUDGET` | `6000` | Size limit for the facts sent to the model |
 | `API_KEY` | not set | If set, every API call except `/health` and `/metrics` must send it in `X-API-Key`. The UI sends it too. |

@@ -1,7 +1,7 @@
 from functools import lru_cache
 from urllib.parse import urlparse
 
-from pydantic import SecretStr
+from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -63,6 +63,8 @@ class Settings(BaseSettings):
     short_term_memory_ttl_seconds: int = 86400
 
     # Approval policies
+    # Must stay below checkpoint_ttl_seconds: an approval cannot outlive the saved progress it resumes.
+    approval_ttl_seconds: int = 7 * 86400
     resolution_auto_approve_max_usd: float = 0.0
     reorder_auto_approve_max_usd: float = 5000.0
     reorder_max_rejections: int = 3
@@ -123,6 +125,12 @@ class Settings(BaseSettings):
     @property
     def api_key_configured(self) -> bool:
         return secret_configured(self.api_key)
+
+    @model_validator(mode="after")
+    def _approvals_expire_before_checkpoints(self) -> "Settings":
+        if self.checkpoint_ttl_seconds and self.approval_ttl_seconds >= self.checkpoint_ttl_seconds:
+            raise ValueError("APPROVAL_TTL_SECONDS must be shorter than CHECKPOINT_TTL_SECONDS")
+        return self
 
 
 def uses_header_auth(base_url: str | None) -> bool:
